@@ -43,6 +43,12 @@ cat > Spotlele.app/Contents/Info.plist <<'PLIST'
 	<true/>
 	<key>LSMinimumSystemVersion</key>
 	<string>12.0</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Spotlele searches file names in your Downloads folder so downloads appear instantly in search results.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Spotlele searches file names in your Documents folder so your documents appear instantly in search results.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Spotlele searches file names on your Desktop so files there appear instantly in search results.</string>
 </dict>
 </plist>
 PLIST

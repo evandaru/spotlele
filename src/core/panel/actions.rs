@@ -20,6 +20,9 @@ impl SpotController {
         ivars.mode.set(mode);
         if mode == Mode::Apps {
             *ivars.apps.borrow_mut() = scan_apps();
+            // Refresh the filename index in the background if stale
+            // (>30 s); the live snapshot keeps serving until replaced.
+            crate::features::search::files::ensure_index_async();
         }
         if let Some(search) = ivars.search.get() {
             search.setStringValue(ns_string!(""));
@@ -111,5 +114,4 @@ impl SpotController {
             }
         }
     }
-
 }

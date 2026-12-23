@@ -1,9 +1,10 @@
 //! Extra search categories beyond Applications: Documents, Media,
-//! Pictures, Folders (via the system Spotlight index) and Websites.
+//! Pictures, Folders and Websites.
 //!
-//! Everything is on-demand and index-free: file results come from a
-//! single `mdfind` round-trip on a background thread, classified
-//! client-side by extension. Nothing is scanned, watched, or stored.
+//! File results primarily come from the synchronous in-memory
+//! filename index (see `files::instant_search`); `mdfind` runs only
+//! as a debounced async complement (see `files::search_files`) and
+//! its results are merged without disturbing instant hits.
 
 pub mod files;
 
@@ -25,13 +26,15 @@ use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
 use crate::core::config::SearchCats;
 use crate::core::controller::SpotController;
-use crate::core::panel::{ROW_H, WIDTH};
+use crate::core::panel::{RowKind, ROW_H, WIDTH};
 
 #[derive(Clone)]
 pub(crate) enum SearchResult {
     File {
         path: PathBuf,
         category: &'static str,
+        /// Ranking score from instant/mdfind filtering (higher wins).
+        score: i32,
     },
     Web {
         query: String,
@@ -57,15 +60,27 @@ pub(crate) fn sync_extras(query: &str, cats: &SearchCats) -> Vec<SearchResult> {
     }
 }
 
-/// Run the file search on a background thread and deliver results back on
-/// the main thread. Debounced: only the latest generation actually runs.
-pub(crate) fn spawn_worker(ctrl_ptr: usize, gen: u64, query: String, cats: SearchCats) {
+/// Run the mdfind complement on a background thread and deliver
+/// results back on the main thread. Debounced 150 ms: only the latest
+/// generation actually runs mdfind, and any already-running child is
+/// killed (via `files::kill_active_mdfind` on the main thread and the
+/// generation checks inside `search_files`) when superseded.
+pub(crate) fn spawn_worker(
+    ctrl_ptr: usize,
+    gen: u64,
+    query: String,
+    cats: SearchCats,
+    instant_count: usize,
+) {
     std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(60));
+        std::thread::sleep(std::time::Duration::from_millis(150));
         if SEARCH_GEN.load(std::sync::atomic::Ordering::SeqCst) != gen {
             return;
         }
-        let out = files::search_files(&query, &cats);
+        let out = files::search_files(&query, &cats, gen, instant_count);
+        if SEARCH_GEN.load(std::sync::atomic::Ordering::SeqCst) != gen {
+            return;
+        }
         if let Ok(mut slot) = PENDING.lock() {
             *slot = Some((gen, out));
         }
@@ -93,18 +108,37 @@ pub(crate) fn url_escape(s: &str) -> String {
 }
 
 impl SpotController {
-    /// Main-thread delivery of background file results (see spawn_worker).
+    /// Main-thread delivery of background mdfind results (see
+    /// spawn_worker). Merges into the instant results already shown:
+    /// deduplicated by path, re-ranked by score within each category
+    /// and cut to 5 per category, so a stronger instant hit is never
+    /// displaced by a weaker worker hit. The user's selection is
+    /// restored by item identity when it pointed at a file row, so
+    /// late worker results never reset it to the top.
     pub(crate) fn file_search_done(&self) {
         let pending = PENDING.lock().ok().and_then(|mut g| g.take());
-        let Some((gen, results)) = pending else { return };
+        let Some((gen, results)) = pending else {
+            return;
+        };
         let ivars = self.ivars();
         if gen != ivars.search_gen.get() || ivars.mode.get() != crate::core::panel::Mode::Apps {
             return;
         }
+        let sel_before = self.table().selectedRow();
+        let selected_path = if sel_before >= 0 {
+            match self.row_kind(sel_before as usize) {
+                Some(RowKind::Extra(SearchResult::File { path, .. })) => Some(path),
+                _ => None,
+            }
+        } else {
+            None
+        };
+
         let app_paths: HashSet<PathBuf> =
             ivars.apps.borrow().iter().map(|a| a.path.clone()).collect();
-        let mut extras = ivars.extras.borrow_mut();
-        let mut seen: HashSet<PathBuf> = extras
+        // Instant results already on screen come first and win dedup.
+        let mut combined: Vec<SearchResult> = ivars.extras.borrow().clone();
+        let mut seen: HashSet<PathBuf> = combined
             .iter()
             .filter_map(|r| match r {
                 SearchResult::File { path, .. } => Some(path.clone()),
@@ -119,12 +153,54 @@ impl SpotController {
                 continue;
             }
             seen.insert(path.clone());
-            extras.push(r);
+            combined.push(r);
         }
-        drop(extras);
+
+        let score_of = |r: &SearchResult| match r {
+            SearchResult::File { score, .. } => *score,
+            SearchResult::Web { .. } => i32::MIN,
+        };
+        let mut merged: Vec<SearchResult> = Vec::new();
+        for cat in ["documents", "media", "pictures", "folders"] {
+            let mut bucket: Vec<SearchResult> = combined
+                .iter()
+                .filter(|r| matches!(r, SearchResult::File { category, .. } if *category == cat))
+                .cloned()
+                .collect();
+            // Stable sort: equal scores keep instant-before-worker order.
+            bucket.sort_by(|a, b| score_of(b).cmp(&score_of(a)));
+            bucket.truncate(5);
+            merged.extend(bucket);
+        }
+        *ivars.extras.borrow_mut() = merged;
+
         self.table().reloadData();
-        if self.table().selectedRow() < 0 {
-            self.select_row(0);
+        let apps_len = ivars.results.borrow().len();
+        let calc_off = if ivars.calc_result.get().is_some() {
+            1usize
+        } else {
+            0
+        };
+        let ordered = self.ordered_extras();
+        let total = apps_len + calc_off + ordered.len();
+        if total > 0 {
+            let mut target: Option<usize> = None;
+            if let Some(p) = &selected_path {
+                if let Some(pos) = ordered
+                    .iter()
+                    .position(|r| matches!(r, SearchResult::File { path, .. } if path == p))
+                {
+                    target = Some(apps_len + calc_off + pos);
+                }
+            }
+            let target = target.unwrap_or_else(|| {
+                if sel_before >= 0 {
+                    (sel_before as usize).min(total - 1)
+                } else {
+                    0
+                }
+            });
+            self.select_row(target);
         }
         self.resize_panel();
     }
@@ -166,14 +242,12 @@ pub(crate) fn make_extra_row(
                 .file_name()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_else(|| path.to_string_lossy().into_owned());
-            let parent = path
-                .parent()
-                .map(display_path)
-                .unwrap_or_default();
+            let parent = path.parent().map(display_path).unwrap_or_default();
             (
-                Some(NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(
-                    &path.to_string_lossy(),
-                ))),
+                Some(
+                    NSWorkspace::sharedWorkspace()
+                        .iconForFile(&NSString::from_str(&path.to_string_lossy())),
+                ),
                 name,
                 parent,
             )

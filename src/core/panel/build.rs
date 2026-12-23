@@ -111,10 +111,7 @@ impl SpotController {
             )
         };
         let column = unsafe {
-            NSTableColumn::initWithIdentifier(
-                NSTableColumn::alloc(mtm),
-                ns_string!("app"),
-            )
+            NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm), ns_string!("app"))
         };
         column.setWidth(WIDTH - 36.0);
         column.setResizingMask(NSTableColumnResizingOptions::AutoresizingMask);
@@ -383,8 +380,9 @@ impl SpotController {
                 _ => event.as_ptr(),
             }
         });
-        let monitor =
-            unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &block) };
+        let monitor = unsafe {
+            NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &block)
+        };
         std::mem::forget(block); // the monitor owns a copy; keep our block alive forever
 
         // --- Clipboard history polling -------------------------------------------
@@ -413,5 +411,8 @@ impl SpotController {
         *ivars.apps.borrow_mut() = scan_apps();
         self.apply_filter();
         self.apply_appearance();
+        // Start the filename index build in the background (after UI
+        // construction); publishes per-root partials as they complete.
+        crate::features::search::files::ensure_index_async();
     }
 }

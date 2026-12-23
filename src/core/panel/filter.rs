@@ -38,9 +38,7 @@ impl SpotController {
                             let lower = t.to_lowercase();
                             tokens.iter().all(|t| lower.contains(t.as_str()))
                         }
-                        ClipKind::Image(..) => {
-                            tokens.iter().all(|t| "image".contains(t.as_str()))
-                        }
+                        ClipKind::Image(..) => tokens.iter().all(|t| "image".contains(t.as_str())),
                     })
                     .map(|(i, _)| i)
                     .collect()
@@ -121,17 +119,32 @@ impl SpotController {
             } else {
                 crate::features::search::sync_extras(&query, &cats)
             };
-            ivars.extras.borrow_mut().clear();
+            // Instant file results are filtered synchronously from the
+            // in-memory index and shown in this same keystroke — the
+            // table reload below never has to wait for a thread.
+            let instant = if query_empty {
+                Vec::new()
+            } else {
+                crate::features::search::files::instant_search(&query, &cats)
+            };
+            let needs_worker = !query_empty
+                && cats.any_worker()
+                && crate::features::search::files::needs_mdfind(&query, &cats, &instant);
+            let instant_len = instant.len();
+            *ivars.extras.borrow_mut() = instant;
             let gen = ivars.search_gen.get() + 1;
             ivars.search_gen.set(gen);
-            crate::features::search::SEARCH_GEN
-                .store(gen, std::sync::atomic::Ordering::SeqCst);
-            if !query_empty && cats.any_worker() {
+            crate::features::search::SEARCH_GEN.store(gen, std::sync::atomic::Ordering::SeqCst);
+            // A new keystroke supersedes any mdfind still running for
+            // the previous query: kill it instead of letting it queue.
+            crate::features::search::files::kill_active_mdfind();
+            if needs_worker {
                 crate::features::search::spawn_worker(
                     self as *const SpotController as usize,
                     gen,
                     query.clone(),
                     cats,
+                    instant_len,
                 );
             }
         } else {
@@ -161,8 +174,10 @@ impl SpotController {
             if ivars.mode.get() == Mode::Emoji {
                 // Select without scrolling so the category header stays visible.
                 let row = self.emoji_table_row(0);
-                self.table()
-                    .selectRowIndexes_byExtendingSelection(&NSIndexSet::indexSetWithIndex(row), false);
+                self.table().selectRowIndexes_byExtendingSelection(
+                    &NSIndexSet::indexSetWithIndex(row),
+                    false,
+                );
             } else {
                 self.select_row(0);
             }
@@ -170,8 +185,9 @@ impl SpotController {
         self.resize_panel();
     }
 
-    /// Extra results in display order: files (docs/media/…) → folders →
-    /// fonts → contacts/events → conversion/definition/settings/web.
+    /// Extra results in display order: documents/media/pictures →
+    /// folders → websites. Within a file category, extras are already
+    /// score-ordered (instant filter, and the worker merge re-sorts).
     pub(crate) fn ordered_extras(&self) -> Vec<crate::features::search::SearchResult> {
         use crate::features::search::SearchResult;
         let ivars = self.ivars();
@@ -182,17 +198,17 @@ impl SpotController {
         out.extend(
             worker
                 .iter()
-                .filter(|r| {
-                    matches!(r, SearchResult::File { category, .. } if *category != "folders")
-                })
+                .filter(
+                    |r| matches!(r, SearchResult::File { category, .. } if *category != "folders"),
+                )
                 .cloned(),
         );
         out.extend(
             worker
                 .iter()
-                .filter(|r| {
-                    matches!(r, SearchResult::File { category, .. } if *category == "folders")
-                })
+                .filter(
+                    |r| matches!(r, SearchResult::File { category, .. } if *category == "folders"),
+                )
                 .cloned(),
         );
         out.extend(sync.iter().cloned());
@@ -201,10 +217,7 @@ impl SpotController {
 
     pub(crate) fn select_row(&self, row: usize) {
         let table = self.table();
-        table.selectRowIndexes_byExtendingSelection(
-            &NSIndexSet::indexSetWithIndex(row),
-            false,
-        );
+        table.selectRowIndexes_byExtendingSelection(&NSIndexSet::indexSetWithIndex(row), false);
         table.scrollRowToVisible(row as NSInteger);
     }
 
@@ -217,7 +230,11 @@ impl SpotController {
         let n = match ivars.mode.get() {
             Mode::Apps => {
                 ivars.results.borrow().len()
-                    + if ivars.calc_result.get().is_some() { 1 } else { 0 }
+                    + if ivars.calc_result.get().is_some() {
+                        1
+                    } else {
+                        0
+                    }
                     + ivars.extras.borrow().len()
                     + ivars.sync_extras.borrow().len()
             }
@@ -228,7 +245,11 @@ impl SpotController {
         }
         let cur = self.table().selectedRow();
         let next = if cur < 0 {
-            if delta < 0 { n - 1 } else { 0 }
+            if delta < 0 {
+                n - 1
+            } else {
+                0
+            }
         } else {
             (cur as i32 + delta).clamp(0, n as i32 - 1) as usize
         };
@@ -251,7 +272,11 @@ impl SpotController {
                 .get(idx)
                 .map(|a| RowKind::App(a.path.clone()));
         }
-        let calc_off = if ivars.calc_result.get().is_some() { 1usize } else { 0 };
+        let calc_off = if ivars.calc_result.get().is_some() {
+            1usize
+        } else {
+            0
+        };
         if calc_off == 1 && row == apps_len {
             return ivars.calc_result.get().map(RowKind::Calc);
         }
@@ -293,5 +318,4 @@ impl SpotController {
             }
         }
     }
-
 }
