@@ -118,7 +118,7 @@ pub(crate) fn relative_time(ts: i64) -> String {
 impl SpotController {
     /// Hide the panel, then post a synthetic Cmd+V into the active app.
     pub(crate) fn schedule_paste(&self) {
-        self.hide_panel();
+        self.hide_and_clear_query();
         unsafe {
             let _: () = msg_send![self,
                 performSelector: sel!(doPaste:),
@@ -144,7 +144,7 @@ impl SpotController {
     /// Copy text to the pasteboard and hide (no auto-paste; used by calculator).
     pub(crate) fn copy_text_only(&self, text: &str) {
         self.set_clipboard_text(text);
-        self.hide_panel();
+        self.hide_and_clear_query();
     }
 
     /// Copy text to the pasteboard, hide, then paste into the active app.

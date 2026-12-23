@@ -86,15 +86,15 @@ fn junk_segment(path: &Path) -> bool {
     false
 }
 
-const DOC_EXTS: &[&str] = &[
+pub(crate) const DOC_EXTS: &[&str] = &[
     "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "pages", "numbers", "key", "odt", "ods",
     "odp", "rtf", "txt", "md", "csv", "epub", "mobi", "azw3", "zip", "rar", "7z", "tar", "gz",
     "dmg", "pkg", "iso",
 ];
-const MEDIA_EXTS: &[&str] = &[
+pub(crate) const MEDIA_EXTS: &[&str] = &[
     "mp3", "wav", "flac", "aac", "ogg", "m4a", "mp4", "mov", "mkv", "avi", "webm",
 ];
-const IMAGE_EXTS: &[&str] = &[
+pub(crate) const IMAGE_EXTS: &[&str] = &[
     "jpg", "jpeg", "png", "gif", "webp", "svg", "heic", "tiff", "tif", "bmp", "ico", "ai", "eps",
 ];
 

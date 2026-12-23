@@ -7,21 +7,23 @@ impl SpotController {
     pub(crate) fn build_settings(&self) {
         let mtm = self.mtm();
         let ivars = self.ivars();
-        let (w, h) = (760.0, 520.0);
-        let sidebar_w = 240.0;
+        let (w, h) = (840.0, 420.0);
+        let sidebar_w = 260.0;
         let detail_w = w - sidebar_w;
         let window = unsafe {
             NSWindow::initWithContentRect_styleMask_backing_defer(
                 NSWindow::alloc(mtm),
                 NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(w, h)),
-                NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Resizable,
+                NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Resizable | NSWindowStyleMask::FullSizeContentView,
                 NSBackingStoreType::Buffered,
                 false,
             )
         };
         unsafe { window.setReleasedWhenClosed(false) };
         window.setTitle(ns_string!("Spotlele Settings"));
-        window.setContentMinSize(NSSize::new(680.0, 500.0));
+        window.setTitlebarAppearsTransparent(true);
+        window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+        window.setContentMinSize(NSSize::new(720.0, 380.0));
         window.setDelegate(Some(ProtocolObject::from_ref(self)));
         let content = window.contentView().expect("content view");
 
@@ -41,7 +43,7 @@ impl SpotController {
         let search = unsafe {
             NSSearchField::initWithFrame(
                 NSSearchField::alloc(mtm),
-                NSRect::new(NSPoint::new(16.0, h - 46.0), NSSize::new(sidebar_w - 32.0, 28.0)),
+                NSRect::new(NSPoint::new(16.0, h - 56.0), NSSize::new(sidebar_w - 32.0, 28.0)),
             )
         };
         search.setPlaceholderString(Some(ns_string!("Search settings")));
@@ -53,12 +55,7 @@ impl SpotController {
         unsafe { content.addSubview(&search) };
 
         let mut sidebar_btns: Vec<Retained<NSButton>> = Vec::new();
-        for (i, (title, symbol)) in [
-            ("General", "gearshape"),
-            ("Keyboard Shortcuts", "keyboard"),
-            ("Clipboard", "doc.on.clipboard"),
-            ("Search", "magnifyingglass"),
-        ]
+        for (i, title) in ["General", "Keyboard Shortcuts", "Clipboard", "Search"]
         .iter()
         .enumerate()
         {
@@ -66,20 +63,13 @@ impl SpotController {
                 NSButton::initWithFrame(
                     NSButton::alloc(mtm),
                     NSRect::new(
-                        NSPoint::new(14.0, h - 88.0 - i as f64 * 42.0),
-                        NSSize::new(sidebar_w - 28.0, 32.0),
+                        NSPoint::new(16.0, h - 100.0 - i as f64 * 32.0),
+                        NSSize::new(sidebar_w - 32.0, 28.0),
                     ),
                 )
             };
             btn.setBordered(false);
             btn.setTitle(&NSString::from_str(title));
-            if let Some(img) = NSImage::imageWithSystemSymbolName_accessibilityDescription(
-                &NSString::from_str(symbol),
-                None,
-            ) {
-                btn.setImage(Some(&img));
-            }
-            btn.setImagePosition(NSCellImagePosition::ImageLeft);
             btn.setAlignment(NSTextAlignment::Left);
             btn.setFont(Some(&NSFont::systemFontOfSize(13.5)));
             btn.setTag(i as NSInteger);
@@ -128,19 +118,19 @@ impl SpotController {
 
         // General page
         let page_general = mk_page(&detail);
-        settings_label(&page_general, "General", 20.0, 466.0, 300.0, 20.0, true);
-        let card_general = settings_card(&page_general, 16.0, 352.0, 488.0, 92.0, &ivars.settings_cards);
+        page_title(&page_general, "General", h);
+        let card_general = settings_card(&page_general, 16.0, 294.0, 548.0, 58.0, &ivars.settings_cards);
         let login = settings_switch_row(
             &card_general,
-            488.0,
+            548.0,
             "Launch at login",
             "Opens by itself every time you turn on your Mac.",
             sel!(toggleLogin:),
             launch_at_login_enabled(),
             self,
         );
-        let card_appearance = settings_card(&page_general, 16.0, 182.0, 488.0, 150.0, &ivars.settings_cards);
-        settings_label(&card_appearance, "Appearance", 16.0, 112.0, 300.0, 13.5, true);
+        let card_appearance = settings_card(&page_general, 16.0, 168.0, 548.0, 112.0, &ivars.settings_cards);
+        settings_label(&card_appearance, "Appearance", 16.0, 84.0, 300.0, 13.5, true);
         let mut ap_btns: Vec<Retained<NSButton>> = Vec::new();
         for (i, title) in ["System", "Light", "Dark"].iter().enumerate() {
             let btn = unsafe {
@@ -153,7 +143,7 @@ impl SpotController {
             };
             btn.setButtonType(NSButtonType::Radio);
             btn.setFrame(NSRect::new(
-                NSPoint::new(16.0 + i as f64 * 130.0, 74.0),
+                NSPoint::new(16.0 + i as f64 * 130.0, 50.0),
                 NSSize::new(110.0, 22.0),
             ));
             btn.setTag(i as NSInteger);
@@ -165,7 +155,7 @@ impl SpotController {
             mtm,
         );
         ap_note.setFrame(NSRect::new(
-            NSPoint::new(16.0, 28.0),
+            NSPoint::new(16.0, 16.0),
             NSSize::new(456.0, 15.0),
         ));
         ap_note.setFont(Some(&NSFont::systemFontOfSize(11.5)));
@@ -175,14 +165,14 @@ impl SpotController {
         ap_note.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
         unsafe { card_appearance.addSubview(&ap_note) };
 
-        let _card_about = settings_card(&page_general, 16.0, 24.0, 488.0, 138.0, &ivars.settings_cards);
-        settings_label(&_card_about, "About", 16.0, 104.0, 300.0, 13.5, true);
+        let _card_about = settings_card(&page_general, 16.0, 48.0, 548.0, 106.0, &ivars.settings_cards);
+        settings_label(&_card_about, "About", 16.0, 78.0, 300.0, 13.5, true);
         let about_desc = NSTextField::labelWithString(
             ns_string!("Spotlele 0.1.0 — a tiny, fast Spotlight clone for macOS: app search, clipboard history, emoji picker, and screenshot selection."),
             mtm,
         );
         about_desc.setFrame(NSRect::new(
-            NSPoint::new(16.0, 62.0),
+            NSPoint::new(16.0, 40.0),
             NSSize::new(456.0, 34.0),
         ));
         about_desc.setFont(Some(&NSFont::systemFontOfSize(12.0)));
@@ -196,7 +186,7 @@ impl SpotController {
             mtm,
         );
         about_sub.setFrame(NSRect::new(
-            NSPoint::new(16.0, 28.0),
+            NSPoint::new(16.0, 14.0),
             NSSize::new(456.0, 15.0),
         ));
         about_sub.setFont(Some(&NSFont::systemFontOfSize(11.5)));
@@ -208,9 +198,9 @@ impl SpotController {
 
         // Shortcuts page
         let page_shortcuts = mk_page(&detail);
-        settings_label(&page_shortcuts, "Keyboard Shortcuts", 20.0, 466.0, 340.0, 20.0, true);
-        let card_shortcuts = settings_card(&page_shortcuts, 16.0, 116.0, 488.0, 334.0, &ivars.settings_cards);
-        settings_label(&card_shortcuts, "Global shortcuts", 16.0, 296.0, 300.0, 13.5, true);
+        page_title(&page_shortcuts, "Keyboard Shortcuts", h);
+        let card_shortcuts = settings_card(&page_shortcuts, 16.0, 104.0, 548.0, 248.0, &ivars.settings_cards);
+        settings_label(&card_shortcuts, "Global shortcuts", 16.0, 214.0, 300.0, 13.5, true);
         let mk_shortcut_btn = |title: &str, action: Sel| -> Retained<NSButton> {
             unsafe {
                 NSButton::buttonWithTitle_target_action(
@@ -229,10 +219,10 @@ impl SpotController {
         ];
         let mut sc_btns: Vec<Retained<NSButton>> = Vec::new();
         for (i, (label, title, action)) in shortcut_rows.iter().enumerate() {
-            let y = 250.0 - i as f64 * 40.0;
+            let y = 178.0 - i as f64 * 36.0;
             let btn = mk_shortcut_btn(title, *action);
             btn.setFrame(NSRect::new(
-                NSPoint::new(300.0, y),
+                NSPoint::new(360.0, y),
                 NSSize::new(172.0, 28.0),
             ));
             btn.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
@@ -244,7 +234,7 @@ impl SpotController {
             ns_string!("Esc cancels recording."),
             mtm,
         );
-        hint.setFrame(NSRect::new(NSPoint::new(16.0, 64.0), NSSize::new(300.0, 15.0)));
+        hint.setFrame(NSRect::new(NSPoint::new(16.0, 28.0), NSSize::new(300.0, 15.0)));
         hint.setFont(Some(&NSFont::systemFontOfSize(11.0)));
         hint.setTextColor(Some(&NSColor::secondaryLabelColor()));
         unsafe { card_shortcuts.addSubview(&hint) };
@@ -258,7 +248,7 @@ impl SpotController {
         };
         reset.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
         reset.setFrame(NSRect::new(
-            NSPoint::new(334.0, 56.0),
+            NSPoint::new(394.0, 14.0),
             NSSize::new(138.0, 28.0),
         ));
         unsafe { card_shortcuts.addSubview(&reset) };
@@ -268,7 +258,7 @@ impl SpotController {
             mtm,
         );
         sc_foot.setFrame(NSRect::new(
-            NSPoint::new(20.0, 80.0),
+            NSPoint::new(20.0, 88.0),
             NSSize::new(300.0, 15.0),
         ));
         sc_foot.setFont(Some(&NSFont::systemFontOfSize(11.0)));
@@ -277,25 +267,25 @@ impl SpotController {
 
         // Clipboard page
         let page_clipboard = mk_page(&detail);
-        settings_label(&page_clipboard, "Clipboard", 20.0, 466.0, 300.0, 20.0, true);
-        let card_pause = settings_card(&page_clipboard, 16.0, 358.0, 488.0, 92.0, &ivars.settings_cards);
+        page_title(&page_clipboard, "Clipboard", h);
+        let card_pause = settings_card(&page_clipboard, 16.0, 294.0, 548.0, 58.0, &ivars.settings_cards);
         let pause = settings_switch_row(
             &card_pause,
-            488.0,
+            548.0,
             "Pause clipboard history",
             "Temporarily stop recording new copies.",
             sel!(togglePause:),
             ivars.clip_paused.get(),
             self,
         );
-        let card_history = settings_card(&page_clipboard, 16.0, 176.0, 488.0, 162.0, &ivars.settings_cards);
-        settings_label(&card_history, "History", 16.0, 124.0, 300.0, 13.5, true);
+        let card_history = settings_card(&page_clipboard, 16.0, 148.0, 548.0, 132.0, &ivars.settings_cards);
+        settings_label(&card_history, "History", 16.0, 100.0, 300.0, 13.5, true);
         let desc = NSTextField::labelWithString(
             ns_string!("Stores up to 50 text and image entries. Screenshots you capture are saved to Pictures/Screenshots too."),
             mtm,
         );
         desc.setFrame(NSRect::new(
-            NSPoint::new(16.0, 76.0),
+            NSPoint::new(16.0, 58.0),
             NSSize::new(456.0, 36.0),
         ));
         desc.setFont(Some(&NSFont::systemFontOfSize(12.0)));
@@ -313,7 +303,7 @@ impl SpotController {
             )
         };
         clear.setFrame(NSRect::new(
-            NSPoint::new(16.0, 36.0),
+            NSPoint::new(16.0, 24.0),
             NSSize::new(200.0, 28.0),
         ));
         unsafe { card_history.addSubview(&clear) };
@@ -322,7 +312,7 @@ impl SpotController {
             mtm,
         );
         formats.setFrame(NSRect::new(
-            NSPoint::new(16.0, 12.0),
+            NSPoint::new(16.0, 6.0),
             NSSize::new(456.0, 13.0),
         ));
         formats.setFont(Some(&NSFont::systemFontOfSize(11.0)));
@@ -332,11 +322,11 @@ impl SpotController {
 
         // Search page
         let page_search = mk_page(&detail);
-        settings_label(&page_search, "Search Categories", 20.0, 466.0, 340.0, 20.0, true);
-        let card_search = settings_card(&page_search, 16.0, 126.0, 488.0, 324.0, &ivars.settings_cards);
-        settings_label(&card_search, "Show results from", 16.0, 282.0, 300.0, 13.5, true);
-        let row_h = 32.0;
-        let top_y = 238.0;
+        page_title(&page_search, "Search Categories", h);
+        let card_search = settings_card(&page_search, 16.0, 64.0, 548.0, 288.0, &ivars.settings_cards);
+        settings_label(&card_search, "Show results from", 16.0, 252.0, 300.0, 13.5, true);
+        let row_h = 28.0;
+        let top_y = 204.0;
         let mut chk_btns: Vec<Retained<NSButton>> = Vec::new();
         let apps_btn = unsafe {
             NSButton::buttonWithTitle_target_action(

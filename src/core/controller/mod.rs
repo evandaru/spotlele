@@ -20,8 +20,11 @@ use objc2_app_kit::{
     NSWindow, NSWindowDelegate, NSControlTextEditingDelegate, NSSearchFieldDelegate,
 };
 use objc2_foundation::{
-    ns_string, MainThreadMarker, NSInteger, NSNotification, NSObject, NSObjectProtocol, NSString,
-    NSTimer, NSUserDefaults,
+    ns_string, MainThreadMarker, NSInteger, NSNotification, NSObject, NSObjectProtocol,
+    NSString, NSTimer, NSURL, NSUserDefaults,
+};
+use objc2_quick_look_ui::{
+    QLPreviewItem, QLPreviewPanel, QLPreviewPanelDataSource,
 };
 
 use crate::core::config::{load_shortcuts, save_shortcut, SearchCats, Shortcuts, SEARCH_CAT_DEFS};
@@ -104,7 +107,10 @@ define_class!(
                 }
                 _ => false,
             };
-            if is_panel && self.ivars().visible.get() {
+            // While a QuickLook preview is up, resigning key to it
+            // must not hide the search panel behind it.
+            let preview_showing = self.ivars().preview_item.borrow().is_some();
+            if is_panel && !preview_showing && self.ivars().visible.get() {
                 self.hide_panel();
             }
         }
@@ -241,6 +247,28 @@ define_class!(
         }
     }
 
+    // SAFETY: QLPreviewPanelDataSource has no safety requirements.
+    unsafe impl QLPreviewPanelDataSource for SpotController {
+        #[unsafe(method(numberOfPreviewItemsInPreviewPanel:))]
+        fn number_of_preview_items(&self, _panel: Option<&QLPreviewPanel>) -> NSInteger {
+            if self.ivars().preview_item.borrow().is_some() { 1 } else { 0 }
+        }
+
+        #[unsafe(method_id(previewPanel:previewItemAtIndex:))]
+        fn preview_item_at_index(
+            &self,
+            _panel: Option<&QLPreviewPanel>,
+            index: NSInteger,
+        ) -> Option<Retained<ProtocolObject<dyn QLPreviewItem>>> {
+            match (index, self.ivars().preview_item.borrow().clone()) {
+                (0, Some(path)) => Some(ProtocolObject::from_retained(
+                    NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy())),
+                )),
+                _ => None,
+            }
+        }
+    }
+
     impl SpotController {
         #[unsafe(method(toggleSpotlele:))]
         fn toggle_action(&self, _sender: Option<&AnyObject>) {
@@ -263,6 +291,16 @@ define_class!(
         #[unsafe(method(launchSelected:))]
         fn launch_action(&self, _sender: Option<&AnyObject>) {
             self.launch_selected_row();
+        }
+
+        /// Single-click activation (Apps/Clipboard). Emoji keeps using
+        /// the double-action above: its click target does not map to
+        /// the keyboard-driven emoji selection.
+        #[unsafe(method(launchSelectedSingle:))]
+        fn launch_single_action(&self, _sender: Option<&AnyObject>) {
+            if self.ivars().mode.get() != Mode::Emoji {
+                self.launch_selected_row();
+            }
         }
 
         #[unsafe(method(toggleClipboard:))]

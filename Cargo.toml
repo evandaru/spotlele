@@ -12,6 +12,9 @@ objc2 = "0.6"
 objc2-foundation = "0.3"
 objc2-app-kit = "0.3"
 block2 = "0.6"
+objc2-quick-look-thumbnailing = "0.3.2"
+objc2-core-foundation = "0.3.2"
+objc2-quick-look-ui = "0.3.2"
 
 [profile.release]
 opt-level = "z"

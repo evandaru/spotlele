@@ -15,12 +15,12 @@ use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
     NSApplication,
     NSAutoresizingMaskOptions, NSBackingStoreType, NSButton, NSButtonType, NSColor,
-    NSFont, NSImage,
-    NSCellImagePosition, NSForegroundColorAttributeName, NSLineBreakMode,
+    NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSLineBreakMode,
+    NSMutableParagraphStyle, NSParagraphStyleAttributeName,
     NSSearchField, NSTextField,
     NSTextAlignment, NSView,
     NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState,
-    NSVisualEffectView, NSWindow, NSWindowStyleMask,
+    NSVisualEffectView, NSWindow, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{
     ns_string, MainThreadMarker, NSAttributedString, NSDictionary, NSInteger, NSString, NSPoint,
@@ -155,10 +155,10 @@ fn settings_switch_row(
     target: &AnyObject,
 ) -> Retained<NSButton> {
     let mtm = MainThreadMarker::new().expect("main thread");
-    settings_label(parent, title, 16.0, 48.0, w - 110.0, 13.5, false);
+    settings_label(parent, title, 16.0, 32.0, w - 110.0, 13.5, false);
     let sub = NSTextField::labelWithString(&NSString::from_str(subtitle), mtm);
     sub.setFrame(NSRect::new(
-        NSPoint::new(16.0, 26.0),
+        NSPoint::new(16.0, 10.0),
         NSSize::new(w - 110.0, 15.0),
     ));
     sub.setFont(Some(&NSFont::systemFontOfSize(11.5)));
@@ -172,7 +172,7 @@ fn settings_switch_row(
     };
     btn.setButtonType(NSButtonType::Switch);
     btn.setFrame(NSRect::new(
-        NSPoint::new(w - 70.0, 28.0),
+        NSPoint::new(w - 70.0, 13.0),
         NSSize::new(54.0, 30.0),
     ));
     btn.setState(if on { 1 } else { 0 });
@@ -181,6 +181,22 @@ fn settings_switch_row(
     btn
 }
 
+
+/// Left-aligned page title (macOS settings have no other header
+/// chrome on these pages: no icon tile, no subtitle).
+fn page_title(page: &NSView, title: &str, top: f64) {
+    let mtm = MainThreadMarker::new().expect("main thread");
+    let label = NSTextField::labelWithString(&NSString::from_str(title), mtm);
+    label.setFrame(NSRect::new(
+        NSPoint::new(20.0, top - 54.0),
+        NSSize::new(400.0, 28.0),
+    ));
+    label.setFont(Some(&NSFont::boldSystemFontOfSize(22.0)));
+    label.setAutoresizingMask(
+        NSAutoresizingMaskOptions::ViewMinYMargin | NSAutoresizingMaskOptions::ViewMaxXMargin,
+    );
+    unsafe { page.addSubview(&label) };
+}
 
 impl SpotController {
     pub(crate) fn shortcut_display(&self, slot: usize) -> String {
@@ -268,24 +284,36 @@ impl SpotController {
                         msg_send![&*layer, setBackgroundColor: Retained::as_ptr(&color)];
                 }
             }
-            if i == idx {
-                // White title on the accent pill.
-                let white = NSColor::whiteColor();
-                let key = unsafe { NSForegroundColorAttributeName };
-                let objs: [&AnyObject; 1] = [&*white];
-                let attrs: Retained<NSDictionary<NSString, AnyObject>> =
-                    NSDictionary::from_slices(&[key], &objs);
-                let attr = unsafe {
-                    NSAttributedString::initWithString_attributes(
-                        NSAttributedString::alloc(),
-                        &NSString::from_str(titles[i]),
-                        Some(&attrs),
-                    )
-                };
-                btn.setAttributedTitle(&attr);
+            // Uniform attributed titles for every row: a paragraph
+            // first-line indent gives the selected pill the same left
+            // padding as unselected rows (plain titles get cell inset,
+            // attributed ones start at the edge — mixing them made the
+            // selected label hug the pill's left border).
+            let text_color = if i == idx {
+                NSColor::whiteColor()
             } else {
-                btn.setTitle(&NSString::from_str(titles[i]));
-            }
+                NSColor::labelColor()
+            };
+            let paragraph = NSMutableParagraphStyle::new();
+            paragraph.setFirstLineHeadIndent(10.0);
+            paragraph.setAlignment(NSTextAlignment::Left);
+            let font = NSFont::systemFontOfSize(13.5);
+            let keys = [
+                unsafe { NSForegroundColorAttributeName },
+                unsafe { NSFontAttributeName },
+                unsafe { NSParagraphStyleAttributeName },
+            ];
+            let objs: [&AnyObject; 3] = [&*text_color, &*font, &*paragraph];
+            let attrs: Retained<NSDictionary<NSString, AnyObject>> =
+                NSDictionary::from_slices(&keys, &objs);
+            let attr = unsafe {
+                NSAttributedString::initWithString_attributes(
+                    NSAttributedString::alloc(),
+                    &NSString::from_str(titles[i]),
+                    Some(&attrs),
+                )
+            };
+            btn.setAttributedTitle(&attr);
         }
     }
 

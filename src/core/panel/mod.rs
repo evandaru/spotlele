@@ -13,7 +13,7 @@ use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSBackingStoreType, NSBorderType, NSColor, NSDragOperation,
     NSEvent, NSEventMask,
     NSFocusRingType, NSFont, NSImage, NSImageScaling, NSImageView, NSLineBreakMode, NSMenu,
-    NSMenuItem, NSPanel, NSScreen, NSScrollView, NSStatusBar, NSTableColumn,
+    NSPanel, NSScreen, NSScrollView, NSStatusBar, NSTableColumn,
     NSTableColumnResizingOptions, NSTableView, NSTableViewSelectionHighlightStyle, NSTextField,
     NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState,
     NSVisualEffectView, NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
@@ -24,6 +24,7 @@ use objc2_foundation::{
     NSRect, NSSize, NSString, NSTimer,
 };
 
+use objc2_quick_look_ui::QLPreviewPanel;
 use crate::features::apps::{filter_apps, scan_apps, token_score, MAX_ROWS};
 use crate::features::calculator::{eval_calc, format_num};
 use crate::features::clipboard::{ClipKind, CLIP_ROW_H};

@@ -7,6 +7,7 @@
 //! its results are merged without disturbing instant hits.
 
 pub mod files;
+pub mod thumbnail;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -208,11 +209,11 @@ impl SpotController {
     pub(crate) fn activate_extra(&self, extra: &SearchResult) {
         match extra {
             SearchResult::File { path, .. } => {
-                self.hide_panel();
+                self.hide_and_clear_query();
                 let _ = Command::new("/usr/bin/open").arg(path).spawn();
             }
             SearchResult::Web { query } => {
-                self.hide_panel();
+                self.hide_and_clear_query();
                 let _ = Command::new("/usr/bin/open")
                     .arg(format!(
                         "https://www.google.com/search?q={}",
@@ -236,8 +237,15 @@ pub(crate) fn make_extra_row(
             NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(WIDTH - 20.0, ROW_H)),
         )
     };
-    let (icon_image, title, subtitle): (Option<Retained<NSImage>>, String, String) = match extra {
-        SearchResult::File { path, .. } => {
+    let (icon_image, title, subtitle, preview_path): (
+        Option<Retained<NSImage>>,
+        String,
+        String,
+        Option<PathBuf>,
+    ) = match extra {
+        SearchResult::File {
+            path, category, ..
+        } => {
             let name = path
                 .file_name()
                 .map(|s| s.to_string_lossy().into_owned())
@@ -250,12 +258,16 @@ pub(crate) fn make_extra_row(
                 ),
                 name,
                 parent,
+                // Folder rows keep their folder icon; file rows get an
+                // async QuickLook preview swapped in when ready.
+                (*category != "folders").then(|| path.clone()),
             )
         }
         SearchResult::Web { query } => (
             symbol("globe"),
             format!("Search the web for “{query}”"),
             "Google".to_string(),
+            None,
         ),
     };
 
@@ -269,6 +281,9 @@ pub(crate) fn make_extra_row(
         icon_view.setImage(Some(&img));
         icon_view.setImageScaling(NSImageScaling::ScaleProportionallyDown);
         unsafe { view.addSubview(&icon_view) };
+        if let Some(path) = &preview_path {
+            thumbnail::request_preview(path, &icon_view);
+        }
     }
 
     let main_label = NSTextField::labelWithString(&NSString::from_str(&title), mtm);

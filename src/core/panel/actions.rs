@@ -17,6 +17,7 @@ impl SpotController {
 
     pub(crate) fn show_panel_mode(&self, mode: Mode) {
         let ivars = self.ivars();
+        let prev_mode = ivars.mode.get();
         ivars.mode.set(mode);
         if mode == Mode::Apps {
             *ivars.apps.borrow_mut() = scan_apps();
@@ -25,7 +26,12 @@ impl SpotController {
             crate::features::search::files::ensure_index_async();
         }
         if let Some(search) = ivars.search.get() {
-            search.setStringValue(ns_string!(""));
+            // Preserve the typed query when reopening the same mode
+            // (Esc/dismissal never clears it; only switching modes or
+            // an activation via hide_and_clear_query does).
+            if prev_mode != mode {
+                search.setStringValue(ns_string!(""));
+            }
             let placeholder = match mode {
                 Mode::Apps => "Search applications",
                 Mode::Clipboard => "Search clipboard…",
@@ -58,13 +64,128 @@ impl SpotController {
         }
     }
 
+    /// The shared QuickLook preview panel (created lazily, retained
+    /// for the app's lifetime like every other window here).
+    fn preview_panel(&self) -> Option<Retained<QLPreviewPanel>> {
+        let ivars = self.ivars();
+        if let Some(panel) = ivars.preview_panel.get() {
+            return Some(panel.clone());
+        }
+        let panel = unsafe { QLPreviewPanel::sharedPreviewPanel(self.mtm()) }?;
+        let _ = ivars.preview_panel.set(panel.clone());
+        Some(panel)
+    }
+
+    /// Close the QuickLook preview panel if it is showing.
+    pub(crate) fn close_preview(&self) {
+        let ivars = self.ivars();
+        ivars.preview_item.borrow_mut().take();
+        if let Some(panel) = ivars.preview_panel.get() {
+            panel.orderOut(None);
+        }
+        ivars.preview_just_closed.set(false);
+        // Hand key status back to the search panel (still visible
+        // behind the preview) so typing continues seamlessly.
+        if ivars.visible.get() {
+            if let Some(panel) = ivars.panel.get() {
+                panel.makeKeyAndOrderFront(None);
+            }
+            if let Some(search) = ivars.search.get() {
+                search.becomeFirstResponder();
+            }
+        }
+    }
+
+    /// True while the QuickLook preview panel is on screen with an item.
+    pub(crate) fn preview_is_open(&self) -> bool {
+        let ivars = self.ivars();
+        if ivars.preview_item.borrow().is_none() {
+            return false;
+        }
+        ivars
+            .preview_panel
+            .get()
+            .map(|panel| panel.isVisible())
+            .unwrap_or(false)
+    }
+
+    /// Close the preview if open; returns whether it was open.
+    pub(crate) fn close_preview_if_open(&self) -> bool {
+        if self.preview_is_open() {
+            self.close_preview();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Space-bar QuickLook toggle for the selected row. Returns true
+    /// when the keypress was consumed (preview opened or just closed),
+    /// false when it should fall through as a literal space typed
+    /// into the query. The press that finds the preview already gone
+    /// (closed via the panel's own Esc/close button) also falls
+    /// through, so multi-word queries remain typable after a preview.
+    pub(crate) fn toggle_preview(&self) -> bool {
+        let ivars = self.ivars();
+        if self.preview_is_open() {
+            self.close_preview();
+            ivars.preview_just_closed.set(true);
+            return true;
+        }
+        if ivars.preview_item.borrow().is_some() {
+            // Stale item: panel was closed externally. This press is
+            // the literal separator before the next query word.
+            ivars.preview_item.borrow_mut().take();
+            ivars.preview_just_closed.set(true);
+            return false;
+        }
+        if ivars.preview_just_closed.get() {
+            ivars.preview_just_closed.set(false);
+            return false;
+        }
+        let sel = self.table().selectedRow();
+        let row = if sel >= 0 { sel as usize } else { 0 };
+        let path = match self.row_kind(row) {
+            Some(RowKind::App(p)) => Some(p),
+            Some(RowKind::Extra(crate::features::search::SearchResult::File {
+                path, ..
+            })) => Some(path),
+            _ => None,
+        };
+        let Some(path) = path else {
+            return false;
+        };
+        let Some(panel) = self.preview_panel() else {
+            return false;
+        };
+        *ivars.preview_item.borrow_mut() = Some(path);
+        unsafe {
+            panel.setDataSource(Some(ProtocolObject::from_ref(self)));
+            panel.setDelegate(Some(self));
+        }
+        unsafe { panel.reloadData() };
+        panel.makeKeyAndOrderFront(None);
+        true
+    }
+
     pub(crate) fn hide_panel(&self) {
         let ivars = self.ivars();
         if !ivars.visible.get() {
             return;
         }
+        self.close_preview();
         ivars.visible.set(false);
         self.panel().orderOut(None);
+    }
+
+    /// Hide the panel after an activation (Enter/click launched the
+    /// selection): the next open starts from an empty query. Plain
+    /// dismissals via hide_panel preserve the typed query instead.
+    pub(crate) fn hide_and_clear_query(&self) {
+        if let Some(search) = self.ivars().search.get() {
+            search.setStringValue(ns_string!(""));
+        }
+        self.hide_panel();
     }
 
     /// Enter / double-click: dispatch on the current mode.
@@ -77,7 +198,7 @@ impl SpotController {
                 match self.row_kind(row) {
                     Some(RowKind::Calc(v)) => self.copy_text_only(&format_num(v)),
                     Some(RowKind::App(path)) => {
-                        self.hide_panel();
+                        self.hide_and_clear_query();
                         let _ = Command::new("/usr/bin/open").arg(&path).spawn();
                     }
                     Some(RowKind::Extra(extra)) => self.activate_extra(&extra),

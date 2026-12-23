@@ -51,4 +51,10 @@ pub(crate) struct SpotControllerIvars {
     pub(crate) search_gen: Cell<u64>,
     pub(crate) context_row: Cell<NSInteger>,
     pub(crate) ctx_monitor: OnceCell<Retained<AnyObject>>,
+    pub(crate) hover_monitor: OnceCell<Retained<AnyObject>>,
+    pub(crate) preview_item: RefCell<Option<PathBuf>>,
+    pub(crate) preview_panel: OnceCell<Retained<QLPreviewPanel>>,
+    /// Set when a Space-press just closed the preview: the next Space
+    /// press is allowed through as a literal space in the query.
+    pub(crate) preview_just_closed: Cell<bool>,
 }

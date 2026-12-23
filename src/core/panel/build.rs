@@ -24,6 +24,7 @@ impl SpotController {
                 | NSWindowCollectionBehavior::FullScreenAuxiliary,
         );
         panel.setHidesOnDeactivate(false);
+        panel.setAcceptsMouseMovedEvents(true);
         panel.setFloatingPanel(true);
         panel.setDelegate(Some(ProtocolObject::from_ref(self)));
 
@@ -127,6 +128,9 @@ impl SpotController {
         unsafe { table.setDataSource(Some(ProtocolObject::from_ref(self))) };
         unsafe { table.setDelegate(Some(ProtocolObject::from_ref(self))) };
         unsafe { table.setTarget(Some(self)) };
+        // Single click activates (Apps/Clipboard); double-click still
+        // routes to launchSelected: (used by the Emoji grid).
+        unsafe { table.setAction(Some(sel!(launchSelectedSingle:))) };
         unsafe { table.setDoubleAction(Some(sel!(launchSelected:))) };
 
         let scroll = unsafe {
@@ -191,6 +195,39 @@ impl SpotController {
                 let _ = ivars.ctx_monitor.set(m);
             }
         }
+        // Mouse hover follows the pointer: moving over a result row
+        // selects it (Apps/Clipboard only; Emoji selection is
+        // keyboard/click driven via its own index).
+        {
+            let ctrl_ptr = self as *const SpotController as usize;
+            let block = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
+                let ctrl = unsafe { &*(ctrl_ptr as *const SpotController) };
+                let ivars = ctrl.ivars();
+                if ivars.visible.get()
+                    && matches!(ivars.mode.get(), Mode::Apps | Mode::Clipboard)
+                {
+                    let ev = unsafe { event.as_ref() };
+                    let p = ctrl
+                        .table()
+                        .convertPoint_fromView(ev.locationInWindow(), None);
+                    let r = ctrl.table().rowAtPoint(p);
+                    if r >= 0 && r != ctrl.table().selectedRow() {
+                        ctrl.select_row(r as usize);
+                    }
+                }
+                event.as_ptr()
+            });
+            let hover_monitor = unsafe {
+                NSEvent::addLocalMonitorForEventsMatchingMask_handler(
+                    NSEventMask::MouseMoved,
+                    &block,
+                )
+            };
+            std::mem::forget(block);
+            if let Some(m) = hover_monitor {
+                let _ = ivars.hover_monitor.set(m);
+            }
+        }
         unsafe {
             table.setDraggingSourceOperationMask_forLocal(
                 NSDragOperation::Copy | NSDragOperation::Link | NSDragOperation::Generic,
@@ -208,46 +245,6 @@ impl SpotController {
 
         // --- Status bar item + menu --------------------------------------------
         let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!("Spotlele"));
-        let show_item = unsafe {
-            menu.addItemWithTitle_action_keyEquivalent(
-                ns_string!("Show Spotlele"),
-                Some(sel!(toggleSpotlele:)),
-                ns_string!(""),
-            )
-        };
-        unsafe { show_item.setTarget(Some(self)) };
-        let clip_item = unsafe {
-            menu.addItemWithTitle_action_keyEquivalent(
-                ns_string!("Clipboard History"),
-                Some(sel!(toggleClipboard:)),
-                ns_string!(""),
-            )
-        };
-        unsafe { clip_item.setTarget(Some(self)) };
-        let emoji_item = unsafe {
-            menu.addItemWithTitle_action_keyEquivalent(
-                ns_string!("Emoji Picker"),
-                Some(sel!(toggleEmoji:)),
-                ns_string!(""),
-            )
-        };
-        unsafe { emoji_item.setTarget(Some(self)) };
-        let shot_item = unsafe {
-            menu.addItemWithTitle_action_keyEquivalent(
-                ns_string!("Take Screenshot"),
-                Some(sel!(takeScreenshot:)),
-                ns_string!(""),
-            )
-        };
-        unsafe { shot_item.setTarget(Some(self)) };
-        let ax_item = unsafe {
-            menu.addItemWithTitle_action_keyEquivalent(
-                ns_string!("Open Accessibility Settings…"),
-                Some(sel!(openAccessibilitySettings:)),
-                ns_string!(""),
-            )
-        };
-        unsafe { ax_item.setTarget(Some(self)) };
         let settings_item = unsafe {
             menu.addItemWithTitle_action_keyEquivalent(
                 ns_string!("Settings…"),
@@ -256,7 +253,6 @@ impl SpotController {
             )
         };
         unsafe { settings_item.setTarget(Some(self)) };
-        unsafe { menu.addItem(&NSMenuItem::separatorItem(mtm)) };
         let quit_item = unsafe {
             menu.addItemWithTitle_action_keyEquivalent(
                 ns_string!("Quit Spotlele"),
@@ -352,6 +348,11 @@ impl SpotController {
                     return ptr::null_mut();
                 }
             }
+            // Typing/moving away closes a running preview (Space and
+            // Esc handle their own preview logic below).
+            if kc != 49 && kc != 53 && ctrl.preview_is_open() {
+                ctrl.close_preview();
+            }
             match kc {
                 125 | 48 => {
                     ctrl.move_selection(if mode == Mode::Emoji { 10 } else { 1 });
@@ -370,12 +371,28 @@ impl SpotController {
                     ptr::null_mut()
                 }
                 53 => {
-                    ctrl.hide_panel();
+                    // Esc closes the preview first; only a second Esc
+                    // (with no preview open) hides the panel. The typed
+                    // query is preserved either way.
+                    if !ctrl.close_preview_if_open() {
+                        ctrl.hide_panel();
+                    }
                     ptr::null_mut()
                 }
                 36 | 76 => {
                     ctrl.launch_selected_row();
                     ptr::null_mut()
+                }
+                49 if mode == Mode::Apps => {
+                    // Space toggles a QuickLook preview of the selected
+                    // file/app; when toggle_preview declines (calc/web
+                    // rows, or the just-closed escape hatch) the event
+                    // falls through and types a literal space.
+                    if ctrl.toggle_preview() {
+                        ptr::null_mut()
+                    } else {
+                        event.as_ptr()
+                    }
                 }
                 _ => event.as_ptr(),
             }
