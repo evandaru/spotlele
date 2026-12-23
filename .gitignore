@@ -1,0 +1,20 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+
+# App bundle & DMG (built by make-app.sh)
+/Spotlele.app/
+/Spotlele.dmg
+/dist/
+
+# macOS
+.DS_Store
+*.dSYM/
+*.dSYM.zip
+._*
+
+# Editor / IDE
+.vscode/
+.idea/
+*.swp
+*~
