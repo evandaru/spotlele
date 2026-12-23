@@ -5,15 +5,17 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::env;
 use std::ffi::c_void;
 use std::path::PathBuf;
+use std::process::Command;
 use std::ptr;
 use std::sync::atomic::Ordering;
 
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
+use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
     NSApplication, NSApplicationDelegate, NSButton, NSImageView,
-    NSPasteboard, NSSearchField, NSScrollView, NSStatusItem, NSTableColumn, NSTableView,
+    NSMenu, NSMenuDelegate, NSPasteboard, NSPasteboardWriting, NSSearchField, NSScrollView,
+    NSStatusItem, NSTableColumn, NSTableView,
     NSTableViewDataSource, NSTableViewDelegate, NSTextField, NSTextFieldDelegate, NSView,
     NSWindow, NSWindowDelegate, NSControlTextEditingDelegate, NSSearchFieldDelegate,
 };
@@ -22,57 +24,21 @@ use objc2_foundation::{
     NSTimer, NSUserDefaults,
 };
 
-use crate::core::config::{load_shortcuts, save_shortcut, Shortcuts};
+use crate::core::config::{load_shortcuts, save_shortcut, SearchCats, Shortcuts, SEARCH_CAT_DEFS};
 use crate::core::input::{
     ax_trusted, install_tap, open_ax_settings, post_paste, prompt_ax_permission, PASTE_GUARD,
 };
-use crate::core::panel::{Mode, SpotPanel};
+use crate::core::panel::{Mode, RowKind, SpotPanel};
 use crate::core::settings::set_launch_at_login;
 use crate::features::apps::AppEntry;
 use crate::features::clipboard::ClipEntry;
 use crate::features::emoji::{EmojiRow, EMOJI_HEADER_H, EMOJI_ROW_H};
+use crate::features::search::SearchResult;
 
-#[derive(Default)]
-pub(crate) struct SpotControllerIvars {
-    pub(crate) panel: OnceCell<Retained<SpotPanel>>,
-    pub(crate) search: OnceCell<Retained<NSTextField>>,
-    pub(crate) magnifier: OnceCell<Retained<NSImageView>>,
-    pub(crate) scroll: OnceCell<Retained<NSScrollView>>,
-    pub(crate) hint: OnceCell<Retained<NSTextField>>,
-    pub(crate) table: OnceCell<Retained<NSTableView>>,
-    pub(crate) status_item: OnceCell<Retained<NSStatusItem>>,
-    pub(crate) monitor: OnceCell<Retained<AnyObject>>,
-    pub(crate) settings_window: OnceCell<Retained<NSWindow>>,
-    pub(crate) sc_search_btn: OnceCell<Retained<NSButton>>,
-    pub(crate) sc_clip_btn: OnceCell<Retained<NSButton>>,
-    pub(crate) sc_emoji_btn: OnceCell<Retained<NSButton>>,
-    pub(crate) sc_shot_btn: OnceCell<Retained<NSButton>>,
-    pub(crate) login_check: OnceCell<Retained<NSButton>>,
-    pub(crate) pause_check: OnceCell<Retained<NSButton>>,
-    pub(crate) clip_timer: OnceCell<Retained<NSTimer>>,
-    pub(crate) settings_search: OnceCell<Retained<NSSearchField>>,
-    pub(crate) page_general: OnceCell<Retained<NSView>>,
-    pub(crate) page_shortcuts: OnceCell<Retained<NSView>>,
-    pub(crate) page_clipboard: OnceCell<Retained<NSView>>,
-    pub(crate) sidebar_btns: RefCell<Vec<Retained<NSButton>>>,
-    pub(crate) ap_btns: RefCell<Vec<Retained<NSButton>>>,
-    pub(crate) settings_cards: RefCell<Vec<Retained<NSView>>>,
-    pub(crate) apps: RefCell<Vec<AppEntry>>,
-    pub(crate) results: RefCell<Vec<usize>>,
-    pub(crate) emoji_rows: RefCell<Vec<EmojiRow>>,
-    pub(crate) clipboard: RefCell<Vec<ClipEntry>>,
-    pub(crate) shortcuts: RefCell<Shortcuts>,
-    pub(crate) mode: Cell<Mode>,
-    pub(crate) visible: Cell<bool>,
-    pub(crate) selected_emoji: Cell<usize>,
-    pub(crate) recording: Cell<Option<usize>>,
-    pub(crate) clip_last_change: Cell<NSInteger>,
-    pub(crate) clip_paused: Cell<bool>,
-    pub(crate) pending_shot: RefCell<Option<PathBuf>>,
-    pub(crate) calc_result: Cell<Option<f64>>,
-    pub(crate) appearance: Cell<i32>,
-    pub(crate) settings_page: Cell<usize>,
-}
+mod ivars;
+
+pub(crate) use ivars::SpotControllerIvars;
+
 
 define_class!(
     // SAFETY:
@@ -96,6 +62,7 @@ define_class!(
             let appearance = NSUserDefaults::standardUserDefaults()
                 .integerForKey(ns_string!("appearance"));
             self.ivars().appearance.set(appearance as i32);
+            *self.ivars().search_cats.borrow_mut() = SearchCats::load();
             let paused = NSUserDefaults::standardUserDefaults()
                 .boolForKey(&NSString::from_str("clipboard.paused"));
             self.ivars().clip_paused.set(paused);
@@ -178,13 +145,25 @@ define_class!(
 
     // SAFETY: NSTableViewDataSource has no safety requirements.
     unsafe impl NSTableViewDataSource for SpotController {
+        #[unsafe(method_id(tableView:pasteboardWriterForRow:))]
+        fn tableView_pasteboardWriterForRow(
+            &self,
+            _table_view: &NSTableView,
+            row: NSInteger,
+        ) -> Option<Retained<ProtocolObject<dyn NSPasteboardWriting>>> {
+            self.pasteboard_writer_for_row(row)
+        }
+
         #[unsafe(method(numberOfRowsInTableView:))]
         fn numberOfRowsInTableView(&self, _table_view: &NSTableView) -> NSInteger {
             let ivars = self.ivars();
             match ivars.mode.get() {
                 Mode::Apps => {
                     let calc = if ivars.calc_result.get().is_some() { 1 } else { 0 };
-                    (ivars.results.borrow().len() + calc) as NSInteger
+                    (ivars.results.borrow().len()
+                        + calc
+                        + ivars.extras.borrow().len()
+                        + ivars.sync_extras.borrow().len()) as NSInteger
                 }
                 Mode::Clipboard => ivars.results.borrow().len() as NSInteger,
                 Mode::Emoji => ivars.emoji_rows.borrow().len() as NSInteger,
@@ -217,6 +196,47 @@ define_class!(
                 Mode::Apps => crate::core::panel::make_apps_row(self, row),
                 Mode::Clipboard => crate::features::clipboard::make_clipboard_row(self, row),
                 Mode::Emoji => crate::features::emoji::make_emoji_row(self, row),
+            }
+        }
+    }
+
+    // SAFETY: NSMenuDelegate has no safety requirements.
+    unsafe impl NSMenuDelegate for SpotController {
+        #[unsafe(method(menuWillOpen:))]
+        fn menuWillOpen(&self, menu: &NSMenu) {
+            // clickedRow is not updated by right-clicks; derive the row
+            // from the current event's location instead.
+            let row = {
+                let recorded = self.ivars().context_row.get();
+                if recorded >= 0 {
+                    recorded
+                } else {
+                    let app = NSApplication::sharedApplication(self.mtm());
+                    app.currentEvent()
+                        .and_then(|ev| {
+                            let p =
+                                self.table().convertPoint_fromView(ev.locationInWindow(), None);
+                            let r = self.table().rowAtPoint(p);
+                            if r >= 0 { Some(r) } else { None }
+                        })
+                        .unwrap_or_else(|| self.table().clickedRow())
+                }
+            };
+            self.ivars().context_row.set(row);
+            let kind = if row >= 0 { self.row_kind(row as usize) } else { None };
+            let has_path = matches!(
+                kind,
+                Some(RowKind::App(_))
+                    | Some(RowKind::Extra(
+                        SearchResult::File { .. }
+                    ))
+            );
+            for (i, item) in menu.itemArray().iter().enumerate() {
+                item.setEnabled(match i {
+                    0 => kind.is_some(),
+                    1 | 2 => has_path,
+                    _ => false,
+                });
             }
         }
     }
@@ -303,6 +323,78 @@ define_class!(
             NSUserDefaults::standardUserDefaults()
                 .setInteger_forKey(tag, ns_string!("appearance"));
             self.apply_appearance();
+        }
+
+        #[unsafe(method(searchCatToggled:))]
+        fn search_cat_toggled(&self, sender: Option<&AnyObject>) {
+            let Some(button) = sender.and_then(|s| s.downcast_ref::<NSButton>()) else {
+                return;
+            };
+            let tag = button.tag();
+            if tag < 1 {
+                return; // Applications is always on
+            }
+            let Some((id, _title)) = SEARCH_CAT_DEFS.get((tag - 1) as usize).copied() else {
+                return;
+            };
+            let on = button.state() == 1;
+            self.ivars().search_cats.borrow_mut().set(id, on);
+            if self.ivars().mode.get() == Mode::Apps {
+                self.apply_filter();
+            }
+        }
+
+        #[unsafe(method(fileSearchDone:))]
+        fn file_search_done_action(&self, _sender: Option<&AnyObject>) {
+            self.file_search_done();
+        }
+
+        #[unsafe(method(ctxOpen:))]
+        fn ctx_open(&self, _sender: Option<&AnyObject>) {
+            let row = self.ivars().context_row.get();
+            if row < 0 {
+                return;
+            }
+            self.select_row(row as usize);
+            self.launch_selected_row();
+        }
+
+        #[unsafe(method(ctxReveal:))]
+        fn ctx_reveal(&self, _sender: Option<&AnyObject>) {
+            let row = self.ivars().context_row.get();
+            if row < 0 {
+                return;
+            }
+            let path = match self.row_kind(row as usize) {
+                Some(RowKind::App(p)) => Some(p),
+                Some(RowKind::Extra(
+                    SearchResult::File { path, .. },
+                )) => Some(path),
+                _ => None,
+            };
+            if let Some(p) = path {
+                let _ = Command::new("/usr/bin/open")
+                    .args(["-R", &p.to_string_lossy()])
+                    .spawn();
+            }
+        }
+
+        #[unsafe(method(ctxCopyPath:))]
+        fn ctx_copy_path(&self, _sender: Option<&AnyObject>) {
+            let row = self.ivars().context_row.get();
+            if row < 0 {
+                return;
+            }
+            let path = match self.row_kind(row as usize) {
+                Some(RowKind::App(p)) => Some(p),
+                Some(RowKind::Extra(
+                    SearchResult::File { path, .. },
+                )) => Some(path),
+                _ => None,
+            };
+            if let Some(p) = path {
+                self.set_clipboard_text(&p.to_string_lossy());
+            }
         }
 
         #[unsafe(method(takeScreenshot:))]

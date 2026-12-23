@@ -131,14 +131,19 @@ impl SpotController {
         }
     }
 
-    /// Copy text to the pasteboard and hide (no auto-paste; used by calculator).
-    pub(crate) fn copy_text_only(&self, text: &str) {
+    /// Set clipboard text without hiding (used by Copy Path context action).
+    pub(crate) fn set_clipboard_text(&self, text: &str) {
         let pb = NSPasteboard::generalPasteboard();
         pb.clearContents();
         #[allow(deprecated)]
         let pboard_type = unsafe { NSStringPboardType };
         pb.setString_forType(&NSString::from_str(text), pboard_type);
         self.ivars().clip_last_change.set(pb.changeCount());
+    }
+
+    /// Copy text to the pasteboard and hide (no auto-paste; used by calculator).
+    pub(crate) fn copy_text_only(&self, text: &str) {
+        self.set_clipboard_text(text);
         self.hide_panel();
     }
 

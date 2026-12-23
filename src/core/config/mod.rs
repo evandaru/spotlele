@@ -220,3 +220,81 @@ pub(crate) fn save_shortcut(slot: usize, sc: Shortcut) {
 }
 
 // ---------------------------------------------------------------------------
+// Search categories (7 sources; everything else was removed for simplicity)
+// ---------------------------------------------------------------------------
+
+/// (id, title) for every toggleable search category, in checklist order.
+/// Applications is always on and therefore not part of this list.
+pub(crate) const SEARCH_CAT_DEFS: &[(&str, &str)] = &[
+    ("calculator", "Calculator"),
+    ("documents", "Documents"),
+    ("media", "Media"),
+    ("pictures", "Pictures"),
+    ("folders", "Folders"),
+    ("websites", "Websites"),
+];
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct SearchCats {
+    pub calculator: bool,
+    pub documents: bool,
+    pub media: bool,
+    pub pictures: bool,
+    pub folders: bool,
+    pub websites: bool,
+}
+
+impl SearchCats {
+    pub(crate) fn load() -> Self {
+        let defaults = NSUserDefaults::standardUserDefaults();
+        // Unset keys default to ON: these categories are all on-demand, so
+        // enabling them costs nothing while the panel is closed.
+        let get = |id: &str| -> bool {
+            let key = NSString::from_str(&format!("searchcat.{id}"));
+            if defaults.objectForKey(&key).is_none() {
+                true
+            } else {
+                defaults.boolForKey(&key)
+            }
+        };
+        Self {
+            calculator: get("calculator"),
+            documents: get("documents"),
+            media: get("media"),
+            pictures: get("pictures"),
+            folders: get("folders"),
+            websites: get("websites"),
+        }
+    }
+
+    pub(crate) fn enabled(&self, id: &str) -> bool {
+        match id {
+            "calculator" => self.calculator,
+            "documents" => self.documents,
+            "media" => self.media,
+            "pictures" => self.pictures,
+            "folders" => self.folders,
+            "websites" => self.websites,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn set(&mut self, id: &str, on: bool) {
+        match id {
+            "calculator" => self.calculator = on,
+            "documents" => self.documents = on,
+            "media" => self.media = on,
+            "pictures" => self.pictures = on,
+            "folders" => self.folders = on,
+            "websites" => self.websites = on,
+            _ => {}
+        }
+        let defaults = NSUserDefaults::standardUserDefaults();
+        defaults.setBool_forKey(on, &NSString::from_str(&format!("searchcat.{id}")));
+    }
+
+    /// Any category that needs the background worker (mdfind)?
+    pub(crate) fn any_worker(&self) -> bool {
+        self.documents || self.media || self.pictures || self.folders
+    }
+}
