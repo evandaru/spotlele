@@ -49,6 +49,8 @@ cat > Spotlele.app/Contents/Info.plist <<'PLIST'
 	<string>Spotlele searches file names in your Documents folder so your documents appear instantly in search results.</string>
 	<key>NSDesktopFolderUsageDescription</key>
 	<string>Spotlele searches file names on your Desktop so files there appear instantly in search results.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Spotlele shows and toggles Bluetooth power from its system actions when you search for Bluetooth.</string>
 </dict>
 </plist>
 PLIST
@@ -79,7 +81,7 @@ Spotlele — install:
 3. Quit and reopen Spotlele once. Shortcuts:
    Cmd+Space          App search
    Ctrl+Cmd+V         Clipboard history
-   Cmd+Shift+;        Emoji picker
+   Cmd+;              Emoji picker
    Ctrl+Cmd+S         Screenshot selection
    Change any shortcut in Spotlele Settings (menu bar icon).
 TXT

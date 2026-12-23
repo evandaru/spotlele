@@ -150,7 +150,7 @@ impl Default for Shortcuts {
             },
             emoji: Shortcut {
                 keycode: 41,
-                mods: MOD_CMD | MOD_SHIFT,
+                mods: MOD_CMD,
             },
             screenshot: Shortcut {
                 keycode: 1,
@@ -212,6 +212,20 @@ pub(crate) fn load_shortcuts() -> Shortcuts {
             }
         }
     }
+    // Migrate the previous emoji default (Cmd+Shift+;) to the new
+    // one (Cmd+;). Customized shortcuts are left untouched; a fresh
+    // install already gets the new default above.
+    let old_emoji = Shortcut {
+        keycode: 41,
+        mods: MOD_CMD | MOD_SHIFT,
+    };
+    if sc.emoji == old_emoji {
+        sc.emoji = Shortcut {
+            keycode: 41,
+            mods: MOD_CMD,
+        };
+        save_shortcut(2, sc.emoji);
+    }
     sc
 }
 
@@ -243,6 +257,18 @@ pub(crate) const SEARCH_CAT_DEFS: &[(&str, &str)] = &[
     ("websites", "Websites"),
 ];
 
+/// System actions live on their own Settings page (they are system
+/// controls, not search sources): (id, title) in display order.
+pub(crate) const SYSTEM_ACTION_DEFS: &[(&str, &str)] = &[
+    ("shutdown", "Shut Down"),
+    ("restart", "Restart"),
+    ("sleep", "Sleep"),
+    ("darkmode", "Dark Mode"),
+    ("bluetooth", "Bluetooth"),
+    ("wifi", "Wi-Fi"),
+    ("mute", "Mute Sound"),
+];
+
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct SearchCats {
     pub calculator: bool,
@@ -251,6 +277,13 @@ pub(crate) struct SearchCats {
     pub pictures: bool,
     pub folders: bool,
     pub websites: bool,
+    pub shutdown: bool,
+    pub restart: bool,
+    pub sleep: bool,
+    pub darkmode: bool,
+    pub bluetooth: bool,
+    pub wifi: bool,
+    pub mute: bool,
 }
 
 impl SearchCats {
@@ -266,6 +299,25 @@ impl SearchCats {
                 defaults.boolForKey(&key)
             }
         };
+        // The three system actions used to share one
+        // `searchcat.system` switch; an explicitly-off legacy switch
+        // carries over as all-off for its replacements.
+        let legacy_system = {
+            let key = NSString::from_str("searchcat.system");
+            if defaults.objectForKey(&key).is_none() {
+                None
+            } else {
+                Some(defaults.boolForKey(&key))
+            }
+        };
+        let get_system = |id: &str| -> bool {
+            let key = NSString::from_str(&format!("searchcat.{id}"));
+            if defaults.objectForKey(&key).is_none() {
+                legacy_system.unwrap_or(true)
+            } else {
+                defaults.boolForKey(&key)
+            }
+        };
         Self {
             calculator: get("calculator"),
             documents: get("documents"),
@@ -273,6 +325,13 @@ impl SearchCats {
             pictures: get("pictures"),
             folders: get("folders"),
             websites: get("websites"),
+            shutdown: get_system("shutdown"),
+            restart: get_system("restart"),
+            sleep: get_system("sleep"),
+            darkmode: get_system("darkmode"),
+            bluetooth: get_system("bluetooth"),
+            wifi: get_system("wifi"),
+            mute: get_system("mute"),
         }
     }
 
@@ -284,6 +343,13 @@ impl SearchCats {
             "pictures" => self.pictures,
             "folders" => self.folders,
             "websites" => self.websites,
+            "shutdown" => self.shutdown,
+            "restart" => self.restart,
+            "sleep" => self.sleep,
+            "darkmode" => self.darkmode,
+            "bluetooth" => self.bluetooth,
+            "wifi" => self.wifi,
+            "mute" => self.mute,
             _ => false,
         }
     }
@@ -296,6 +362,13 @@ impl SearchCats {
             "pictures" => self.pictures = on,
             "folders" => self.folders = on,
             "websites" => self.websites = on,
+            "shutdown" => self.shutdown = on,
+            "restart" => self.restart = on,
+            "sleep" => self.sleep = on,
+            "darkmode" => self.darkmode = on,
+            "bluetooth" => self.bluetooth = on,
+            "wifi" => self.wifi = on,
+            "mute" => self.mute = on,
             _ => {}
         }
         let defaults = NSUserDefaults::standardUserDefaults();

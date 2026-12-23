@@ -56,7 +56,7 @@ pub(crate) fn needs_mdfind(
                     .unwrap_or(false)
             })
         }
-        SearchResult::Web { .. } => false,
+        SearchResult::Web { .. } | SearchResult::System(_) | SearchResult::Custom { .. } => false,
     });
     if !strong {
         dbg_log!("[spotlele-mdfind] runs (no strong instant match)");

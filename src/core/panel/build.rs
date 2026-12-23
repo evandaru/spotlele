@@ -70,7 +70,10 @@ impl SpotController {
         let magnifier = unsafe {
             NSImageView::initWithFrame(
                 NSImageView::alloc(mtm),
-                NSRect::new(NSPoint::new(18.0, SEARCH_H - 40.0), NSSize::new(24.0, 24.0)),
+                NSRect::new(
+                    NSPoint::new(18.0, (SEARCH_H - 24.0) / 2.0),
+                    NSSize::new(24.0, 24.0),
+                ),
             )
         };
         if let Some(img) = NSImage::imageWithSystemSymbolName_accessibilityDescription(
@@ -87,7 +90,7 @@ impl SpotController {
             NSTextField::initWithFrame(
                 NSTextField::alloc(mtm),
                 NSRect::new(
-                    NSPoint::new(54.0, SEARCH_H - 41.0),
+                    NSPoint::new(54.0, (SEARCH_H - 26.0) / 2.0),
                     NSSize::new(WIDTH - 74.0, 26.0),
                 ),
             )
@@ -233,6 +236,13 @@ impl SpotController {
                     let r = ctrl.table().rowAtPoint(p);
                     if r >= 0 && r != ctrl.table().selectedRow() {
                         ctrl.select_row(r as usize);
+                        // Redraw so image thumbnails enlarge on hover
+                        // (reloadData drops the selection, re-apply).
+                        if ivars.mode.get() == Mode::Clipboard {
+                            ctrl.table().reloadData();
+                            ctrl.select_row(r as usize);
+                            ctrl.resize_panel();
+                        }
                     }
                 }
                 event.as_ptr()
@@ -263,8 +273,62 @@ impl SpotController {
         hint.setHidden(true);
         unsafe { container.addSubview(&hint) };
 
+        // --- Main menu (Edit) so Cmd+C/X/V/A work in text fields ----------
+        {
+            let app = NSApplication::sharedApplication(mtm);
+            let main_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!(""));
+            let edit_item = unsafe {
+                main_menu.addItemWithTitle_action_keyEquivalent(
+                    ns_string!("Edit"),
+                    None,
+                    ns_string!(""),
+                )
+            };
+            let edit_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!("Edit"));
+            for (title, action, key) in [
+                ("Undo", sel!(undo:), "z"),
+                ("Redo", sel!(redo:), "Z"),
+                ("Cut", sel!(cut:), "x"),
+                ("Copy", sel!(copy:), "c"),
+                ("Paste", sel!(paste:), "v"),
+                ("Select All", sel!(selectAll:), "a"),
+            ] {
+                unsafe {
+                    edit_menu.addItemWithTitle_action_keyEquivalent(
+                        &NSString::from_str(title),
+                        Some(action),
+                        &NSString::from_str(key),
+                    )
+                };
+            }
+            edit_item.setSubmenu(Some(&edit_menu));
+            app.setMainMenu(Some(&main_menu));
+        }
+
         // --- Status bar item + menu --------------------------------------------
         let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!("Spotlele"));
+        let memory_item = unsafe {
+            menu.addItemWithTitle_action_keyEquivalent(
+                ns_string!("Memory Usage"),
+                None,
+                ns_string!(""),
+            )
+        };
+        let memory_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!("Memory Usage"));
+        memory_item.setSubmenu(Some(&memory_menu));
+        let _ = ivars.memory_menu.set(memory_menu);
+        let ports_item = unsafe {
+            menu.addItemWithTitle_action_keyEquivalent(
+                ns_string!("Active Ports"),
+                None,
+                ns_string!(""),
+            )
+        };
+        let ports_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!("Active Ports"));
+        ports_item.setSubmenu(Some(&ports_menu));
+        let _ = ivars.ports_menu.set(ports_menu);
+        menu.setDelegate(Some(ProtocolObject::from_ref(self)));
+        let _ = ivars.status_menu.set(menu.clone());
         let settings_item = unsafe {
             menu.addItemWithTitle_action_keyEquivalent(
                 ns_string!("Settings…"),
@@ -300,6 +364,25 @@ impl SpotController {
             let ctrl = unsafe { &*(ctrl_ptr as *const SpotController) };
             let ivars = ctrl.ivars();
             let ev = unsafe { event.as_ref() };
+
+            // Custom-command hotkey recording (Settings editor).
+            if ivars.cmd_recording.get() {
+                if ev.keyCode() == 53 {
+                    ivars.cmd_recording.set(false);
+                    ctrl.refresh_cmd_hotkey_button();
+                } else {
+                    let mods = mods_of(ev);
+                    if mods & (MOD_CMD | MOD_CTRL | MOD_ALT) != 0 {
+                        *ivars.cmd_edit_hotkey.borrow_mut() = Some(Shortcut {
+                            keycode: ev.keyCode(),
+                            mods,
+                        });
+                        ivars.cmd_recording.set(false);
+                        ctrl.refresh_cmd_hotkey_button();
+                    }
+                }
+                return ptr::null_mut();
+            }
 
             // Shortcut recording from the Settings window.
             if let Some(slot) = ivars.recording.get() {
@@ -350,6 +433,11 @@ impl SpotController {
             }
             if shortcuts.emoji.matches(kc, mods) {
                 ctrl.toggle_mode(Mode::Emoji);
+                return ptr::null_mut();
+            }
+            // User-defined command hotkeys (built-ins win conflicts).
+            if let Some(idx) = ctrl.custom_hotkey_index(kc, mods) {
+                ctrl.run_custom_command(idx);
                 return ptr::null_mut();
             }
             // Quick Look preview (customizable, default Cmd+Y). The

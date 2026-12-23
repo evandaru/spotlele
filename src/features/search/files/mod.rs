@@ -92,16 +92,30 @@ pub(crate) fn junk_segment(path: &Path) -> bool {
     false
 }
 
+// Common user-facing formats (researched list): office/text/data
+// documents and ebooks, archives/installers, plus the plain-text
+// data formats people search for by name. Programming-language
+// source extensions are deliberately absent: in a dev tree they
+// would flood the capped index and push real documents out.
 pub(crate) const DOC_EXTS: &[&str] = &[
-    "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "pages", "numbers", "key", "odt", "ods",
-    "odp", "rtf", "txt", "md", "csv", "epub", "mobi", "azw3", "zip", "rar", "7z", "tar", "gz",
-    "dmg", "pkg", "iso",
+    "pdf", "doc", "docx", "docm", "xls", "xlsx", "xlsm", "ppt", "pptx", "pptm", "pages",
+    "numbers", "key", "odt", "ods", "odp", "rtf", "txt", "md", "log", "csv", "tsv", "json",
+    "xml", "yaml", "yml", "toml", "ini", "sql", "epub", "mobi", "azw", "azw3", "chm", "djvu",
+    "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "tgz", "zst", "dmg", "pkg", "iso", "img",
+    "torrent",
 ];
 pub(crate) const MEDIA_EXTS: &[&str] = &[
-    "mp3", "wav", "flac", "aac", "ogg", "m4a", "mp4", "mov", "mkv", "avi", "webm",
+    // audio
+    "mp3", "wav", "flac", "aac", "ogg", "oga", "m4a", "wma", "aiff", "aif", "opus", "ac3",
+    "dts", "amr", "mid", "midi",
+    // video
+    "mp4", "mov", "mkv", "avi", "webm", "mpeg", "mpg", "mpe", "m4v", "wmv", "flv", "3gp",
+    "3g2", "ts", "mts", "m2ts", "vob", "ogv", "rm", "rmvb", "asf", "f4v", "qt",
 ];
 pub(crate) const IMAGE_EXTS: &[&str] = &[
-    "jpg", "jpeg", "png", "gif", "webp", "svg", "heic", "tiff", "tif", "bmp", "ico", "ai", "eps",
+    "jpg", "jpeg", "jfif", "png", "gif", "webp", "apng", "svg", "heic", "heif", "avif", "tiff",
+    "tif", "bmp", "ico", "ai", "eps", "psd", "tga", "hdr", "exr", "raw", "cr2", "cr3", "nef",
+    "arw", "dng", "orf", "rw2",
 ];
 
 /// Directory extensions that are bundles/packages: never entered,

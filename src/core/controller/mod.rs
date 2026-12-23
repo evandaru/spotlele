@@ -15,27 +15,30 @@ use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
     NSApplication, NSApplicationDelegate, NSButton, NSImage, NSImageView,
-    NSMenu, NSMenuDelegate, NSPasteboard, NSPasteboardWriting, NSSearchField, NSScrollView,
+    NSMenu, NSMenuDelegate, NSMenuItem, NSPasteboard, NSPasteboardWriting, NSSearchField,
+    NSScrollView,
     NSStatusItem, NSTableColumn, NSTableView,
     NSTableViewDataSource, NSTableViewDelegate, NSTextField, NSTextFieldDelegate, NSView,
     NSWindow, NSWindowDelegate, NSControlTextEditingDelegate, NSSearchFieldDelegate,
 };
 use objc2_foundation::{
     ns_string, MainThreadMarker, NSInteger, NSNotification, NSObject, NSObjectProtocol,
-    NSString, NSTimer, NSURL, NSUserDefaults,
+    NSNumber, NSString, NSTimer, NSURL, NSUserDefaults,
 };
 use objc2_quick_look_ui::{
     QLPreviewItem, QLPreviewPanel, QLPreviewPanelDataSource,
 };
 
-use crate::core::config::{load_shortcuts, save_shortcut, SearchCats, Shortcuts, SEARCH_CAT_DEFS};
+use crate::core::config::{
+    load_shortcuts, save_shortcut, SearchCats, Shortcuts, SEARCH_CAT_DEFS, SYSTEM_ACTION_DEFS,
+};
 use crate::core::input::{
     ax_trusted, install_tap, post_paste, prompt_ax_permission, PASTE_GUARD,
 };
 use crate::core::panel::{Mode, RowKind, SpotPanel};
 use crate::core::settings::set_launch_at_login;
 use crate::features::apps::AppEntry;
-use crate::features::clipboard::ClipEntry;
+use crate::features::clipboard::{ClipEntry, CLIP_EXPANDED_H};
 use crate::features::emoji::{EmojiRow, EMOJI_HEADER_H, EMOJI_ROW_H};
 use crate::features::search::SearchResult;
 
@@ -67,6 +70,8 @@ define_class!(
                 .integerForKey(ns_string!("appearance"));
             self.ivars().appearance.set(appearance as i32);
             *self.ivars().search_cats.borrow_mut() = SearchCats::load();
+            self.load_emoji_recents();
+            self.load_custom_commands();
             let paused = NSUserDefaults::standardUserDefaults()
                 .boolForKey(&NSString::from_str("clipboard.paused"));
             self.ivars().clip_paused.set(paused);
@@ -173,8 +178,11 @@ define_class!(
         }
 
         #[unsafe(method(numberOfRowsInTableView:))]
-        fn numberOfRowsInTableView(&self, _table_view: &NSTableView) -> NSInteger {
+        fn numberOfRowsInTableView(&self, table_view: &NSTableView) -> NSInteger {
             let ivars = self.ivars();
+            if ivars.cmd_table.get().map(|t| std::ptr::eq(table_view, &**t)).unwrap_or(false) {
+                return ivars.custom_commands.borrow().len() as NSInteger;
+            }
             match ivars.mode.get() {
                 Mode::Apps => {
                     let calc = if ivars.calc_result.get().is_some() { 1 } else { 0 };
@@ -194,11 +202,21 @@ define_class!(
         #[unsafe(method(tableView:heightOfRow:))]
         fn tableView_heightOfRow(&self, table_view: &NSTableView, row: NSInteger) -> f64 {
             let ivars = self.ivars();
+            if ivars.cmd_table.get().map(|t| std::ptr::eq(table_view, &**t)).unwrap_or(false) {
+                return 28.0;
+            }
             if ivars.mode.get() == Mode::Emoji {
                 return match ivars.emoji_rows.borrow().get(row as usize) {
                     Some(EmojiRow::Header(_)) => EMOJI_HEADER_H,
                     _ => EMOJI_ROW_H,
                 };
+            }
+            // Selected clipboard image rows expand to a preview.
+            if ivars.mode.get() == Mode::Clipboard
+                && row == self.table().selectedRow()
+                && self.selected_clip_is_image()
+            {
+                return CLIP_EXPANDED_H;
             }
             table_view.rowHeight()
         }
@@ -206,14 +224,32 @@ define_class!(
         #[unsafe(method_id(tableView:viewForTableColumn:row:))]
         fn tableView_viewForTableColumn_row(
             &self,
-            _table_view: &NSTableView,
-            _table_column: Option<&NSTableColumn>,
+            table_view: &NSTableView,
+            table_column: Option<&NSTableColumn>,
             row: NSInteger,
         ) -> Option<Retained<NSView>> {
-            match self.ivars().mode.get() {
-                Mode::Apps => crate::core::panel::make_apps_row(self, row),
-                Mode::Clipboard => crate::features::clipboard::make_clipboard_row(self, row),
-                Mode::Emoji => crate::features::emoji::make_emoji_row(self, row),
+            if self.ivars().cmd_table.get().map(|t| std::ptr::eq(table_view, &**t)).unwrap_or(false) {
+                crate::features::commands::make_command_row(self, row, table_column)
+            } else {
+                match self.ivars().mode.get() {
+                    Mode::Apps => crate::core::panel::make_apps_row(self, row),
+                    Mode::Clipboard => crate::features::clipboard::make_clipboard_row(self, row),
+                    Mode::Emoji => crate::features::emoji::make_emoji_row(self, row),
+                }
+            }
+        }
+
+        #[unsafe(method(tableViewSelectionDidChange:))]
+        fn table_selection_did_change(&self, notification: &NSNotification) {
+            let is_cmd_table = match (self.ivars().cmd_table.get(), notification.object()) {
+                (Some(table), Some(obj)) => {
+                    Retained::as_ptr(&obj) as *const c_void
+                        == &**table as *const NSTableView as *const c_void
+                }
+                _ => false,
+            };
+            if is_cmd_table {
+                self.cmd_load_editor_from_selection();
             }
         }
     }
@@ -223,6 +259,15 @@ define_class!(
         #[unsafe(method(menuWillOpen:))]
         fn menuWillOpen(&self, menu: &NSMenu) {
             self.ivars().menu_tracking.set(true);
+            // Status-bar menu: refresh its Memory Usage submenu and
+            // leave the context-menu logic below untouched.
+            if let Some(status_menu) = self.ivars().status_menu.get() {
+                if std::ptr::eq(menu, &**status_menu) {
+                    self.rebuild_memory_submenu();
+                    self.rebuild_ports_submenu();
+                    return;
+                }
+            }
             // clickedRow is not updated by right-clicks; derive the row
             // from the current event's location instead.
             let row = {
@@ -306,6 +351,43 @@ define_class!(
             self.thumbnail_ready();
         }
 
+        #[unsafe(method(forceKillApp:))]
+        fn force_kill_action(&self, sender: Option<&AnyObject>) {
+            // Memory rows carry every pid of the group as a
+            // comma-joined string; port rows carry one pid as a
+            // number. Both end up as a pid list here.
+            let (pids, fallback) = match sender.and_then(|s| s.downcast_ref::<NSMenuItem>()) {
+                Some(item) => {
+                    let pids: Vec<i32> = match item.representedObject() {
+                        Some(obj) => {
+                            if let Some(n) = obj.downcast_ref::<NSNumber>() {
+                                vec![n.intValue()]
+                            } else if let Some(s) = obj.downcast_ref::<NSString>() {
+                                s.to_string()
+                                    .split(',')
+                                    .filter_map(|t| t.trim().parse::<i32>().ok())
+                                    .collect()
+                            } else {
+                                Vec::new()
+                            }
+                        }
+                        None => Vec::new(),
+                    };
+                    let title = item.title().to_string();
+                    let fallback = title
+                        .split(" — ")
+                        .next()
+                        .unwrap_or_default()
+                        .to_string();
+                    (pids, fallback)
+                }
+                None => (Vec::new(), String::new()),
+            };
+            if !pids.is_empty() {
+                self.confirm_force_kill(&pids, &fallback);
+            }
+        }
+
         #[unsafe(method(launchSelectedSingle:))]
         fn launch_single_action(&self, _sender: Option<&AnyObject>) {
             if self.ivars().mode.get() != Mode::Emoji {
@@ -386,6 +468,70 @@ define_class!(
             if self.ivars().mode.get() == Mode::Apps {
                 self.apply_filter();
             }
+        }
+
+        #[unsafe(method(systemToggle:))]
+        fn system_toggle(&self, sender: Option<&AnyObject>) {
+            let Some(button) = sender.and_then(|s| s.downcast_ref::<NSButton>()) else {
+                return;
+            };
+            let tag = button.tag();
+            if tag < 0 {
+                return;
+            }
+            let Some((id, _title)) = SYSTEM_ACTION_DEFS.get(tag as usize).copied() else {
+                return;
+            };
+            let on = button.state() == 1;
+            self.ivars().search_cats.borrow_mut().set(id, on);
+            if self.ivars().mode.get() == Mode::Apps {
+                self.apply_filter();
+            }
+        }
+
+        #[unsafe(method(cmdAdd:))]
+        fn cmd_add_action(&self, _sender: Option<&AnyObject>) {
+            self.cmd_add();
+        }
+
+        #[unsafe(method(cmdSave:))]
+        fn cmd_save_action(&self, _sender: Option<&AnyObject>) {
+            self.cmd_save();
+        }
+
+        #[unsafe(method(cmdDelete:))]
+        fn cmd_delete_action(&self, _sender: Option<&AnyObject>) {
+            self.cmd_delete();
+        }
+
+        #[unsafe(method(cmdTypeChanged:))]
+        fn cmd_type_action(&self, sender: Option<&AnyObject>) {
+            self.cmd_type_changed(sender);
+        }
+
+        #[unsafe(method(cmdChoose:))]
+        fn cmd_choose_action(&self, _sender: Option<&AnyObject>) {
+            self.cmd_choose();
+        }
+
+        #[unsafe(method(cmdRecordHotkey:))]
+        fn cmd_record_action(&self, _sender: Option<&AnyObject>) {
+            self.cmd_record_hotkey();
+        }
+
+        #[unsafe(method(cmdClearHotkey:))]
+        fn cmd_clear_hotkey_action(&self, _sender: Option<&AnyObject>) {
+            self.cmd_clear_hotkey();
+        }
+
+        #[unsafe(method(cmdEditRow:))]
+        fn cmd_edit_row_action(&self, sender: Option<&AnyObject>) {
+            self.cmd_edit_row(sender);
+        }
+
+        #[unsafe(method(cmdRemoveRow:))]
+        fn cmd_remove_row_action(&self, sender: Option<&AnyObject>) {
+            self.cmd_remove_row(sender);
         }
 
         #[unsafe(method(fileSearchDone:))]

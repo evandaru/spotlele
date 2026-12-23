@@ -12,7 +12,9 @@ impl SpotController {
                     + ivars.extras.borrow().len()
                     + ivars.sync_extras.borrow().len();
                 if total > 0 {
-                    SEARCH_H + total.min(MAX_ROWS) as f64 * ROW_H + 12.0
+                    // Generous bottom padding so the last row's
+                    // subtitle never feels clipped by the panel edge.
+                    SEARCH_H + total.min(MAX_ROWS) as f64 * ROW_H + 28.0
                 } else if self.query_is_empty() {
                     SEARCH_H
                 } else {
@@ -21,7 +23,12 @@ impl SpotController {
             }
             Mode::Clipboard => {
                 if n > 0 {
-                    SEARCH_H + n.min(7) as f64 * CLIP_ROW_H + 20.0
+                    let extra = if self.selected_clip_is_image() {
+                        CLIP_EXPANDED_H - CLIP_ROW_H
+                    } else {
+                        0.0
+                    };
+                    SEARCH_H + n.min(7) as f64 * CLIP_ROW_H + 20.0 + extra
                 } else {
                     SEARCH_H + 40.0
                 }
@@ -35,7 +42,7 @@ impl SpotController {
                     for r in rows.iter() {
                         h += match r {
                             EmojiRow::Header(_) => EMOJI_HEADER_H,
-                            EmojiRow::Items(_) => EMOJI_ROW_H,
+                            EmojiRow::Items(..) => EMOJI_ROW_H,
                         };
                         if h >= 260.0 {
                             break;
@@ -82,8 +89,10 @@ impl SpotController {
             }
         }
         if let Some(m) = ivars.magnifier.get() {
+            // Search icon/field stay vertically centered in the
+            // (taller) search zone at the top of the panel.
             m.setFrame(NSRect::new(
-                NSPoint::new(18.0, h - 40.0),
+                NSPoint::new(18.0, h - SEARCH_H + (SEARCH_H - 24.0) / 2.0),
                 NSSize::new(24.0, 24.0),
             ));
         }
@@ -91,7 +100,7 @@ impl SpotController {
             // Frame height matches the font's line height and the frame is
             // centered in the search zone, so glyphs sit optically centered.
             s.setFrame(NSRect::new(
-                NSPoint::new(54.0, h - 41.0),
+                NSPoint::new(54.0, h - SEARCH_H + (SEARCH_H - 26.0) / 2.0),
                 NSSize::new(WIDTH - 74.0, 26.0),
             ));
         }
@@ -107,6 +116,10 @@ impl SpotController {
         };
         if let Some(scroll) = ivars.scroll.get() {
             scroll.setHidden(n == 0);
+            // Row subviews are shifted left by ROW_INSET at creation
+            // (see ROW_SHIFT in panel/mod.rs): NSTableView insets row
+            // content ~18pt, which the shift compensates while the
+            // table-drawn selection highlight stays symmetric.
             scroll.setFrame(NSRect::new(
                 NSPoint::new(ROW_INSET, 12.0),
                 NSSize::new(ROW_W, (h - SEARCH_H - 12.0).max(0.0)),

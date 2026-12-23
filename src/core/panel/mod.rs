@@ -10,7 +10,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSBackingStoreType, NSBorderType, NSColor, NSDragOperation,
+    NSApplication, NSAutoresizingMaskOptions, NSBackingStoreType, NSBorderType, NSColor,
+    NSDragOperation,
     NSEvent, NSEventMask,
     NSFocusRingType, NSFont, NSImage, NSImageScaling, NSImageView, NSLineBreakMode, NSMenu,
     NSPanel, NSScreen, NSScrollView, NSStatusBar, NSTableColumn,
@@ -27,7 +28,7 @@ use objc2_foundation::{
 use objc2_quick_look_ui::QLPreviewPanel;
 use crate::features::apps::{filter_apps, scan_apps, token_score, MAX_ROWS};
 use crate::features::calculator::{eval_calc, format_num};
-use crate::features::clipboard::{ClipKind, CLIP_ROW_H};
+use crate::features::clipboard::{ClipKind, CLIP_EXPANDED_H, CLIP_ROW_H};
 use crate::core::config::{save_shortcut, Shortcut, MOD_ALT, MOD_CMD, MOD_CTRL};
 use crate::features::emoji::{
     emoji_category, EmojiRow, EMOJI_CATEGORIES, EMOJI_COLS, EMOJI_HEADER_H, EMOJI_ROW_H,
@@ -40,7 +41,7 @@ use crate::core::input::{
 use crate::core::controller::SpotController;
 
 pub(crate) const WIDTH: f64 = 680.0;
-pub(crate) const SEARCH_H: f64 = 56.0;
+pub(crate) const SEARCH_H: f64 = 66.0;
 pub(crate) const ROW_H: f64 = 48.0;
 /// Horizontal inset of the results scroll view inside the panel.
 pub(crate) const ROW_INSET: f64 = 18.0;
@@ -48,6 +49,12 @@ pub(crate) const ROW_INSET: f64 = 18.0;
 /// (panel width minus both insets). Row labels are sized from this
 /// so they can never overflow the row.
 pub(crate) const ROW_W: f64 = WIDTH - 2.0 * ROW_INSET;
+/// NSTableView insets row-view content by ~18pt on the leading edge
+/// (measured), while its selection highlight is drawn unshifted.
+/// Row subviews are therefore created shifted left by this amount
+/// so icons/labels land at their designed positions and the
+/// highlight stays symmetric.
+pub(crate) const ROW_SHIFT: f64 = -ROW_INSET;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum Mode {

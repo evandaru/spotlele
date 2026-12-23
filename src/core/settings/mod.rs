@@ -9,22 +9,23 @@ use std::process::Command;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, ProtocolObject, Sel};
-use objc2::{msg_send, sel, DefinedClass, MainThreadOnly};
+use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel};
+use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
     NSApplication,
     NSAutoresizingMaskOptions, NSBackingStoreType, NSButton, NSButtonType, NSColor,
     NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSLineBreakMode,
     NSMutableParagraphStyle, NSParagraphStyleAttributeName,
-    NSSearchField, NSTextField,
-    NSTextAlignment, NSView,
+    NSBorderType, NSBezierPath, NSStringDrawing, NSScrollView, NSSearchField, NSTableColumn,
+    NSTableView, NSTextField, NSTextAlignment, NSView,
     NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState,
     NSVisualEffectView, NSWindow, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{
-    ns_string, MainThreadMarker, NSAttributedString, NSDictionary, NSInteger, NSString, NSPoint,
-    NSRect, NSSize,
+    ns_string, MainThreadMarker, NSAttributedString, NSAttributedStringKey,
+    NSDictionary, NSInteger, NSString,
+    NSPoint, NSRect, NSSize,
 };
 use objc2::AnyThread;
 
@@ -144,6 +145,142 @@ fn settings_card(
     view
 }
 
+/// macOS-style pill switch. `setButtonType_(NSSwitchButton)` does
+/// not restyle an existing button on this OS (it keeps rendering a
+/// checkbox), so the pill + knob are drawn here; toggle behavior
+/// comes from NSButtonType::Toggle and state() stays authoritative.
+#[derive(Debug, Default)]
+pub(crate) struct PillSwitchIvars {}
+
+define_class!(
+    #[unsafe(super = NSButton)]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = PillSwitchIvars]
+    pub(crate) struct PillSwitch;
+
+    unsafe impl NSObjectProtocol for PillSwitch {}
+
+    impl PillSwitch {
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, _rect: NSRect) {
+            let bounds = self.bounds();
+            let on = self.state() == 1;
+            let enabled = self.isEnabled();
+            let title = self.title();
+            let has_title = !title.is_empty();
+            let pill_w = 44.0;
+            let pill_h = 24.0;
+            let pill_x = if has_title {
+                1.0
+            } else {
+                (bounds.size.width - pill_w) / 2.0
+            };
+            let pill_y = (bounds.size.height - pill_h) / 2.0;
+            let pill_rect = NSRect::new(
+                NSPoint::new(pill_x, pill_y),
+                NSSize::new(pill_w, pill_h),
+            );
+            let track = match (on, enabled) {
+                (true, true) => NSColor::controlAccentColor(),
+                (true, false) => NSColor::systemGrayColor(),
+                // controlColor is white on white cards — use a gray
+                // tint so the off pill stays visible.
+                (false, _) => NSColor::systemGrayColor().colorWithAlphaComponent(0.35),
+            };
+            track.setFill();
+            let pill_path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(
+                pill_rect,
+                pill_h / 2.0,
+                pill_h / 2.0,
+            );
+            pill_path.fill();
+            NSColor::separatorColor().colorWithAlphaComponent(0.5).setStroke();
+            pill_path.stroke();
+            let knob_d = 18.0;
+            let knob_x = if on {
+                pill_x + pill_w - knob_d - 3.0
+            } else {
+                pill_x + 3.0
+            };
+            let knob_rect = NSRect::new(
+                NSPoint::new(knob_x, pill_y + (pill_h - knob_d) / 2.0),
+                NSSize::new(knob_d, knob_d),
+            );
+            NSColor::whiteColor().setFill();
+            NSBezierPath::bezierPathWithOvalInRect(knob_rect).fill();
+            if has_title {
+                let color = if enabled {
+                    NSColor::labelColor()
+                } else {
+                    NSColor::secondaryLabelColor()
+                };
+                let font = NSFont::systemFontOfSize(13.0);
+                let attrs: Retained<NSDictionary<NSAttributedStringKey, AnyObject>> =
+                    NSDictionary::from_slices(
+                        &[
+                            unsafe { NSFontAttributeName },
+                            unsafe { NSForegroundColorAttributeName },
+                        ],
+                        &[&*font, &*color],
+                    );
+                unsafe {
+                    title.drawAtPoint_withAttributes(
+                        NSPoint::new(
+                            pill_x + pill_w + 8.0,
+                            (bounds.size.height - 16.0) / 2.0,
+                        ),
+                        Some(&attrs),
+                    )
+                };
+            }
+        }
+    }
+);
+
+/// A macOS pill switch (PillSwitch draws the pill itself; see its
+/// doc comment for why setButtonType_(Switch) is not enough).
+fn switch_button(
+    title: &str,
+    action: Option<Sel>,
+    target: &AnyObject,
+    mtm: MainThreadMarker,
+) -> Retained<NSButton> {
+    let allocated = PillSwitch::alloc(mtm).set_ivars(PillSwitchIvars::default());
+    let pill: Retained<PillSwitch> = unsafe {
+        msg_send![super(allocated), initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0))]
+    };
+    let btn: Retained<NSButton> =
+        unsafe { Retained::from_raw(Retained::into_raw(pill) as *mut NSButton) }
+            .expect("pill switch init");
+    btn.setButtonType(NSButtonType::Toggle);
+    btn.setBordered(false);
+    btn.setTitle(&NSString::from_str(title));
+    unsafe { btn.setTarget(Some(target)) };
+    if let Some(a) = action {
+        unsafe { btn.setAction(Some(a)) };
+    }
+    btn
+}
+
+/// Hairline separator between grouped settings rows (macOS style).
+fn add_separator(parent: &NSView, y: f64, width: f64) {
+    let mtm = MainThreadMarker::new().expect("main thread");
+    let sep = unsafe {
+        NSView::initWithFrame(
+            NSView::alloc(mtm),
+            NSRect::new(NSPoint::new(16.0, y), NSSize::new(width, 1.0)),
+        )
+    };
+    sep.setWantsLayer(true);
+    if let Some(layer) = sep.layer() {
+        let cg = NSColor::separatorColor().CGColor();
+        unsafe {
+            let _: () = msg_send![&*layer, setBackgroundColor: Retained::as_ptr(&cg)];
+        }
+    }
+    unsafe { parent.addSubview(&sep) };
+}
+
 /// A title + subtitle row with a switch on the right (card-local coords).
 fn settings_switch_row(
     parent: &NSView,
@@ -167,10 +304,7 @@ fn settings_switch_row(
     sub.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
     sub.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
     unsafe { parent.addSubview(&sub) };
-    let btn = unsafe {
-        NSButton::buttonWithTitle_target_action(ns_string!(""), Some(target), Some(action), mtm)
-    };
-    btn.setButtonType(NSButtonType::Switch);
+    let btn = switch_button("", Some(action), target, mtm);
     btn.setFrame(NSRect::new(
         NSPoint::new(w - 70.0, 13.0),
         NSSize::new(54.0, 30.0),
@@ -250,6 +384,14 @@ impl SpotController {
                     btn.setState(if cats.enabled(id) { 1 } else { 0 });
                 }
             }
+            for (i, btn) in ivars.sys_chk_btns.borrow().iter().enumerate() {
+                if let Some((id, _)) = crate::core::config::SYSTEM_ACTION_DEFS.get(i) {
+                    btn.setState(if cats.enabled(id) { 1 } else { 0 });
+                }
+            }
+        }
+        if let Some(table) = ivars.cmd_table.get() {
+            table.reloadData();
         }
         if let Some(window) = ivars.settings_window.get() {
             window.makeKeyAndOrderFront(None);
@@ -273,7 +415,13 @@ impl SpotController {
         if let Some(v) = ivars.page_search.get() {
             v.setHidden(idx != 3);
         }
-        let titles = ["General", "Keyboard Shortcuts", "Clipboard", "Search"];
+        if let Some(v) = ivars.page_system.get() {
+            v.setHidden(idx != 4);
+        }
+        if let Some(v) = ivars.page_commands.get() {
+            v.setHidden(idx != 5);
+        }
+        let titles = ["General", "Keyboard Shortcuts", "Clipboard", "Search", "System", "Commands"];
         for (i, btn) in ivars.sidebar_btns.borrow().iter().enumerate() {
             btn.setWantsLayer(true);
             if let Some(layer) = btn.layer() {
@@ -330,7 +478,16 @@ impl SpotController {
         if q.is_empty() {
             return;
         }
-        let names = ["general", "keyboard shortcuts", "clipboard", "search"];
+        // System-action keywords jump straight to the System page.
+        let sys_words = [
+            "dark", "light", "sleep", "shutdown", "shut down", "restart", "reboot",
+            "bluetooth", "bluethoot", "wifi", "wi-fi", "mute", "volume", "sound",
+        ];
+        if sys_words.iter().any(|w| q.contains(w)) {
+            self.show_settings_page(4);
+            return;
+        }
+        let names = ["general", "keyboard shortcuts", "clipboard", "search", "system", "commands"];
         if let Some(pos) = names.iter().position(|n| n.contains(q)) {
             self.show_settings_page(pos);
         }

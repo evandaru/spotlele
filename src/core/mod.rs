@@ -6,4 +6,5 @@ pub mod controller;
 pub mod input;
 pub mod panel;
 pub mod settings;
+pub mod statusmenu;
 pub mod util;

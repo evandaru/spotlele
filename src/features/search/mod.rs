@@ -11,23 +11,67 @@ pub mod thumbnail;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 use std::process::Command;
 use std::ptr;
 use std::sync::atomic::AtomicU64;
 use std::sync::Mutex;
 
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
+use objc2::runtime::{AnyClass, AnyObject};
 use objc2::{msg_send, sel, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
     NSColor, NSFont, NSImage, NSImageScaling, NSImageView, NSLineBreakMode, NSTextField, NSView,
     NSWorkspace,
 };
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSUserDefaults};
 
 use crate::core::config::SearchCats;
+use crate::features::apps::token_score;
+use crate::features::commands::{CmdKind, CustomCommand};
 use crate::core::controller::SpotController;
 use crate::core::panel::{RowKind, ROW_H, ROW_W};
+
+/// Typed system commands shown as result rows (shutdown / sleep /
+/// dark-mode toggle). Matched by exact keyword or a prefix of it, so
+/// they only ever appear once the user has (nearly) typed the word.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SystemAction {
+    Shutdown,
+    Restart,
+    Sleep,
+    ToggleDarkMode,
+    Bluetooth,
+    Wifi,
+    Mute,
+}
+
+fn system_action_for(q: &str) -> Option<SystemAction> {
+    // Normalized query: trimmed, lowercased, single spaces.
+    let is_kw = |kw: &str| q == kw || (q.chars().count() >= 3 && kw.starts_with(q));
+    if is_kw("shutdown") || is_kw("shut down") {
+        Some(SystemAction::Shutdown)
+    } else if is_kw("restart") || is_kw("reboot") {
+        Some(SystemAction::Restart)
+    } else if is_kw("sleep") {
+        Some(SystemAction::Sleep)
+    } else if is_kw("dark")
+        || is_kw("dark mode")
+        || is_kw("light")
+        || is_kw("light mode")
+        || is_kw("toggle dark mode")
+    {
+        Some(SystemAction::ToggleDarkMode)
+    } else if is_kw("bluetooth") || is_kw("bluethoot") || is_kw("blue tooth") {
+        Some(SystemAction::Bluetooth)
+    } else if is_kw("wifi") || is_kw("wi-fi") || is_kw("wi fi") || is_kw("wireless") {
+        Some(SystemAction::Wifi)
+    } else if is_kw("mute") || is_kw("unmute") || is_kw("volume") || is_kw("sound") {
+        Some(SystemAction::Mute)
+    } else {
+        None
+    }
+}
 
 #[derive(Clone)]
 pub(crate) enum SearchResult {
@@ -39,6 +83,12 @@ pub(crate) enum SearchResult {
     },
     Web {
         query: String,
+    },
+    System(SystemAction),
+    Custom {
+        name: String,
+        kind: CmdKind,
+        target: String,
     },
 }
 
@@ -52,15 +102,55 @@ pub(crate) static SEARCH_GEN: AtomicU64 = AtomicU64::new(0);
 /// Synchronous web row (cheap, main thread). File results are
     /// produced separately by `files::instant_search` in the same
     /// apply_filter pass.
-pub(crate) fn sync_extras(query: &str, cats: &SearchCats) -> Vec<SearchResult> {
+pub(crate) fn sync_extras(
+    query: &str,
+    cats: &SearchCats,
+    commands: &[CustomCommand],
+) -> Vec<SearchResult> {
     let q = query.trim();
-    if cats.websites && q.chars().count() >= 2 {
-        vec![SearchResult::Web {
-            query: q.to_string(),
-        }]
-    } else {
-        Vec::new()
+    let mut out = Vec::new();
+    {
+        let normalized: String = q.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
+        if let Some(action) = system_action_for(&normalized) {
+            let enabled = match action {
+                SystemAction::Shutdown => cats.shutdown,
+                SystemAction::Restart => cats.restart,
+                SystemAction::Sleep => cats.sleep,
+                SystemAction::ToggleDarkMode => cats.darkmode,
+                SystemAction::Bluetooth => cats.bluetooth,
+                SystemAction::Wifi => cats.wifi,
+                SystemAction::Mute => cats.mute,
+            };
+            if enabled {
+                out.push(SearchResult::System(action));
+            }
+        }
+        // Custom commands sit with system actions at the top.
+        let tokens: Vec<String> = normalized.split_whitespace().map(str::to_owned).collect();
+        if !tokens.is_empty() {
+            let mut pushed = 0;
+            for c in commands {
+                let lower = c.name.to_lowercase();
+                if tokens.iter().all(|tok| token_score(tok, &lower).is_some()) {
+                    out.push(SearchResult::Custom {
+                        name: c.name.clone(),
+                        kind: c.kind,
+                        target: c.target.clone(),
+                    });
+                    pushed += 1;
+                    if pushed >= 5 {
+                        break;
+                    }
+                }
+            }
+        }
     }
+    if cats.websites && q.chars().count() >= 2 {
+        out.push(SearchResult::Web {
+            query: q.to_string(),
+        });
+    }
+    out
 }
 
 /// Run the mdfind complement on a background thread and deliver
@@ -177,7 +267,9 @@ impl SpotController {
 
         let score_of = |r: &SearchResult| match r {
             SearchResult::File { score, .. } => *score,
-            SearchResult::Web { .. } => i32::MIN,
+            SearchResult::Web { .. } | SearchResult::System(_) | SearchResult::Custom { .. } => {
+                i32::MIN
+            }
         };
         let mut merged: Vec<SearchResult> = Vec::new();
         for cat in ["documents", "media", "pictures", "folders"] {
@@ -201,7 +293,8 @@ impl SpotController {
             0
         };
         let ordered = self.ordered_extras();
-        let total = apps_len + calc_off + ordered.len();
+        let sys_off = self.top_row_count();
+        let total = sys_off + apps_len + calc_off + ordered.len();
         if total > 0 {
             let mut target: Option<usize> = None;
             if let Some(p) = &selected_path {
@@ -209,7 +302,7 @@ impl SpotController {
                     .iter()
                     .position(|r| matches!(r, SearchResult::File { path, .. } if path == p))
                 {
-                    target = Some(apps_len + calc_off + pos);
+                    target = Some(sys_off + apps_len + calc_off + pos);
                 }
             }
             let target = target.unwrap_or_else(|| {
@@ -238,6 +331,210 @@ impl SpotController {
                         url_escape(query)
                     ))
                     .spawn();
+            }
+            SearchResult::System(action) => {
+                self.hide_and_clear_query();
+                run_system_action(*action);
+            }
+            SearchResult::Custom {
+                name,
+                kind,
+                target,
+            } => {
+                self.hide_and_clear_query();
+                crate::features::commands::run_target(&CustomCommand {
+                    name: name.clone(),
+                    kind: *kind,
+                    target: target.clone(),
+                    hotkey: None,
+                });
+            }
+        }
+    }
+}
+
+/// Live state of the toggleable system features, shown in their
+/// result rows ("Currently On/Off…"). Each feature is read and
+/// cached separately (3 s) and only when its own row is rendered:
+/// reading Wi-Fi/mute state must never touch Bluetooth, whose TCC
+/// check hard-aborts the process when permission is absent/denied.
+static BT_STATE: Mutex<Option<(Instant, Option<bool>)>> = Mutex::new(None);
+static WIFI_STATE: Mutex<Option<(Instant, Option<bool>)>> = Mutex::new(None);
+static VOLUME_STATE: Mutex<Option<(Instant, Option<(bool, i32)>)>> = Mutex::new(None);
+
+fn bt_state_cached() -> Option<bool> {
+    if let Ok(mut slot) = BT_STATE.lock() {
+        if let Some((at, v)) = &*slot {
+            if at.elapsed() < Duration::from_secs(3) {
+                return *v;
+            }
+        }
+        let v = bt_power();
+        *slot = Some((Instant::now(), v));
+        v
+    } else {
+        bt_power()
+    }
+}
+
+fn wifi_state_cached() -> Option<bool> {
+    if let Ok(mut slot) = WIFI_STATE.lock() {
+        if let Some((at, v)) = &*slot {
+            if at.elapsed() < Duration::from_secs(3) {
+                return *v;
+            }
+        }
+        let v = wifi_power(&wifi_device());
+        *slot = Some((Instant::now(), v));
+        v
+    } else {
+        wifi_power(&wifi_device())
+    }
+}
+
+fn volume_state_cached() -> Option<(bool, i32)> {
+    if let Ok(mut slot) = VOLUME_STATE.lock() {
+        if let Some((at, v)) = &*slot {
+            if at.elapsed() < Duration::from_secs(3) {
+                return *v;
+            }
+        }
+        let v = run_out("/usr/bin/osascript", &["-e", "get volume settings"]).and_then(|out| {
+            let vol = out
+                .split("output volume:")
+                .nth(1)
+                .and_then(|rest| rest.trim_start().split(',').next())
+                .and_then(|n| n.trim().parse::<i32>().ok())?;
+            Some((out.contains("output muted:true"), vol))
+        });
+        *slot = Some((Instant::now(), v));
+        v
+    } else {
+        None
+    }
+}
+
+fn run_out(program: &str, args: &[&str]) -> Option<String> {
+    Command::new(program)
+        .args(args)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+}
+
+fn wifi_device() -> String {
+    if let Some(out) = run_out("/usr/sbin/networksetup", &["-listallhardwareports"]) {
+        let mut lines = out.lines();
+        while let Some(line) = lines.next() {
+            if line.trim() == "Hardware Port: Wi-Fi" {
+                if let Some(dev) = lines.next() {
+                    if let Some(dev) = dev.trim().strip_prefix("Device: ") {
+                        return dev.trim().to_string();
+                    }
+                }
+            }
+        }
+    }
+    "en0".to_string()
+}
+
+fn wifi_power(device: &str) -> Option<bool> {
+    let out = run_out("/usr/sbin/networksetup", &["-getairportpower", device])?;
+    if out.contains(": On") {
+        Some(true)
+    } else if out.contains(": Off") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+extern "C" {
+    fn dlopen(filename: *const std::ffi::c_char, flag: i32) -> *mut std::ffi::c_void;
+}
+
+fn bt_controller() -> Option<Retained<AnyObject>> {
+    let path =
+        std::ffi::CString::new("/System/Library/Frameworks/IOBluetooth.framework/IOBluetooth")
+            .ok()?;
+    unsafe {
+        dlopen(path.as_ptr(), 1); // RTLD_LAZY
+    }
+    let cls = AnyClass::get(c"IOBluetoothHostController")?;
+    let inst: Retained<AnyObject> = unsafe { msg_send![cls, defaultController] };
+    Some(inst)
+}
+
+fn bt_power() -> Option<bool> {
+    let inst = bt_controller()?;
+    // This method's runtime encoding is 'i' (int), not BOOL — the
+    // other widths panic under debug msg_send checks.
+    let on: i32 = unsafe { msg_send![&*inst, powerState] };
+    Some(on != 0)
+}
+
+fn bt_set_power(on: bool) {
+    if let Some(inst) = bt_controller() {
+        let _: () = unsafe { msg_send![&*inst, setPowerState: i32::from(on)] };
+    }
+}
+
+/// Fire a typed system command. Shutdown/sleep go through System
+/// Events (the standard per-user path, with the usual system
+/// save/confirmation prompts); the dark-mode toggle runs the user's
+/// own ~/toggle_dark_mode.sh when present (it also restyles the
+/// Terminal profile), falling back to a bare appearance toggle.
+fn run_system_action(action: SystemAction) {
+    let osascript = |script: &str| {
+        let _ = Command::new("/usr/bin/osascript")
+            .args(["-e", script])
+            .spawn();
+    };
+    match action {
+        SystemAction::Shutdown => osascript("tell application \"System Events\" to shut down"),
+        SystemAction::Restart => osascript("tell application \"System Events\" to restart"),
+        SystemAction::Sleep => osascript("tell application \"System Events\" to sleep"),
+        SystemAction::Bluetooth => {
+            if let Some(on) = bt_power() {
+                bt_set_power(!on);
+            }
+        }
+        SystemAction::Wifi => {
+            let dev = wifi_device();
+            if let Some(on) = wifi_power(&dev) {
+                let _ = Command::new("/usr/sbin/networksetup")
+                    .args(["-setairportpower", &dev, if on { "off" } else { "on" }])
+                    .spawn();
+            }
+        }
+        SystemAction::Mute => {
+            let _ = Command::new("/usr/bin/osascript")
+                .args([
+                    "-e",
+                    "if output muted of (get volume settings) then",
+                    "-e",
+                    "set volume without output muted",
+                    "-e",
+                    "else",
+                    "-e",
+                    "set volume with output muted",
+                    "-e",
+                    "end if",
+                ])
+                .spawn();
+        }
+        SystemAction::ToggleDarkMode => {
+            let script = std::env::var_os("HOME")
+                .map(|h| PathBuf::from(h).join("toggle_dark_mode.sh"))
+                .filter(|p| p.is_file());
+            match script {
+                Some(path) => {
+                    let _ = Command::new("/bin/bash").arg(&path).spawn();
+                }
+                None => osascript(
+                    "tell application \"System Events\" to tell appearance preferences to set dark mode to not dark mode",
+                ),
             }
         }
     }
@@ -287,13 +584,105 @@ pub(crate) fn make_extra_row(
             "Google".to_string(),
             None,
         ),
+        SearchResult::System(action) => {
+            // Toggleable actions report their current state in the
+            // subtitle ("Currently On — press Enter to turn off").
+            let (icon, title, subtitle): (&str, String, String) = match action {
+                SystemAction::Shutdown => (
+                    "power",
+                    "Shut Down".to_string(),
+                    "Shut down this Mac".to_string(),
+                ),
+                SystemAction::Restart => (
+                    "arrow.clockwise",
+                    "Restart".to_string(),
+                    "Restart this Mac".to_string(),
+                ),
+                SystemAction::Sleep => (
+                    "moon.zzz",
+                    "Sleep".to_string(),
+                    "Put this Mac to sleep".to_string(),
+                ),
+                SystemAction::ToggleDarkMode => {
+                    let dark = NSUserDefaults::standardUserDefaults()
+                        .stringForKey(&NSString::from_str("AppleInterfaceStyle"))
+                        .map(|s| s.to_string() == "Dark")
+                        .unwrap_or(false);
+                    let (cur, other) = if dark {
+                        ("Dark", "Light")
+                    } else {
+                        ("Light", "Dark")
+                    };
+                    (
+                        "circle.lefthalf.filled",
+                        "Dark Mode".to_string(),
+                        format!("Currently {cur} Mode — press Enter to switch to {other} Mode"),
+                    )
+                }
+                SystemAction::Bluetooth => {
+                    let sub = match bt_state_cached() {
+                        Some(true) => "Currently On — press Enter to turn off",
+                        Some(false) => "Currently Off — press Enter to turn on",
+                        None => "Press Enter to toggle Bluetooth",
+                    };
+                    ("bluetooth", "Bluetooth".to_string(), sub.to_string())
+                }
+                SystemAction::Wifi => {
+                    let sub = match wifi_state_cached() {
+                        Some(true) => "Currently On — press Enter to turn off",
+                        Some(false) => "Currently Off — press Enter to turn on",
+                        None => "Press Enter to toggle Wi-Fi",
+                    };
+                    ("wifi", "Wi-Fi".to_string(), sub.to_string())
+                }
+                SystemAction::Mute => match volume_state_cached() {
+                    Some((true, vol)) => (
+                        "speaker.slash",
+                        "Unmute".to_string(),
+                        format!("Currently muted · volume {vol}%"),
+                    ),
+                    Some((false, vol)) => (
+                        "speaker.wave.2",
+                        "Mute".to_string(),
+                        format!("Currently unmuted · volume {vol}% — press Enter to mute"),
+                    ),
+                    None => (
+                        "speaker.wave.2",
+                        "Mute".to_string(),
+                        "Press Enter to toggle mute".to_string(),
+                    ),
+                },
+            };
+            (symbol(icon), title, subtitle, None)
+        }
+        SearchResult::Custom {
+            name, kind, target,
+        } => {
+            let (icon, subtitle): (Option<Retained<NSImage>>, String) = match kind {
+                CmdKind::Website => (symbol("globe"), target.clone()),
+                CmdKind::File => {
+                    let path = crate::features::commands::expand_home(target);
+                    (
+                        Some(NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(
+                            &path.to_string_lossy(),
+                        ))),
+                        display_path(&path),
+                    )
+                }
+                CmdKind::Script => (
+                    symbol("chevron.left.forwardslash.chevron.right"),
+                    display_path(&crate::features::commands::expand_home(target)),
+                ),
+            };
+            (icon, name.clone(), subtitle, None)
+        }
     };
 
     if let Some(img) = icon_image {
         let icon_view = unsafe {
             NSImageView::initWithFrame(
                 NSImageView::alloc(mtm),
-                NSRect::new(NSPoint::new(12.0, 8.0), NSSize::new(32.0, 32.0)),
+                NSRect::new(NSPoint::new(18.0 + crate::core::panel::ROW_SHIFT, 8.0), NSSize::new(32.0, 32.0)),
             )
         };
         icon_view.setImage(Some(&img));
@@ -306,7 +695,7 @@ pub(crate) fn make_extra_row(
 
     let main_label = NSTextField::labelWithString(&NSString::from_str(&title), mtm);
     main_label.setFrame(NSRect::new(
-        NSPoint::new(58.0, ROW_H - 22.0),
+        NSPoint::new(64.0 + crate::core::panel::ROW_SHIFT, ROW_H - 22.0),
         NSSize::new(ROW_W - 70.0, 18.0),
     ));
     main_label.setFont(Some(&NSFont::systemFontOfSize(14.5)));
@@ -316,7 +705,7 @@ pub(crate) fn make_extra_row(
     if !subtitle.is_empty() {
         let sub_label = NSTextField::labelWithString(&NSString::from_str(&subtitle), mtm);
         sub_label.setFrame(NSRect::new(
-            NSPoint::new(58.0, 8.0),
+            NSPoint::new(64.0 + crate::core::panel::ROW_SHIFT, 8.0),
             NSSize::new(ROW_W - 70.0, 18.0),
         ));
         sub_label.setFont(Some(&NSFont::systemFontOfSize(11.5)));

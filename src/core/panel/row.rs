@@ -6,9 +6,16 @@ use super::*;
 pub(crate) fn make_apps_row(ctrl: &SpotController, row: NSInteger) -> Option<Retained<NSView>> {
     let ivars = ctrl.ivars();
 
+            // Top rows: system actions + custom commands come first.
+            let sys_off = ctrl.top_row_count();
+            if (row as usize) < sys_off {
+                if let Some(top) = ctrl.top_result_at(row as usize) {
+                    return crate::features::search::make_extra_row(ctrl, &top);
+                }
+            }
             let calc_offset = if ivars.calc_result.get().is_some() { 1usize } else { 0 };
             let apps_len_early = ivars.results.borrow().len();
-            if calc_offset == 1 && row as usize == apps_len_early {
+            if calc_offset == 1 && row as usize == sys_off + apps_len_early {
                 match ivars.calc_result.get() {
                     Some(result) => {
                         let mtm = ctrl.mtm();
@@ -29,7 +36,7 @@ pub(crate) fn make_apps_row(ctrl: &SpotController, row: NSInteger) -> Option<Ret
                                 NSImageView::initWithFrame(
                                     NSImageView::alloc(mtm),
                                     NSRect::new(
-                                        NSPoint::new(12.0, 8.0),
+                                        NSPoint::new(18.0 + ROW_SHIFT, 8.0),
                                         NSSize::new(32.0, 32.0),
                                     ),
                                 )
@@ -43,7 +50,7 @@ pub(crate) fn make_apps_row(ctrl: &SpotController, row: NSInteger) -> Option<Ret
                             mtm,
                         );
                         main_label.setFrame(NSRect::new(
-                            NSPoint::new(58.0, ROW_H / 2.0 - 9.0),
+                            NSPoint::new(64.0 + ROW_SHIFT, ROW_H / 2.0 - 9.0),
                             NSSize::new(ROW_W - 70.0, 22.0),
                         ));
                         main_label.setFont(Some(&NSFont::boldSystemFontOfSize(17.0)));
@@ -56,7 +63,7 @@ pub(crate) fn make_apps_row(ctrl: &SpotController, row: NSInteger) -> Option<Ret
                 }
             } else {
             let apps_len = ivars.results.borrow().len();
-            let extras_start = calc_offset + apps_len;
+            let extras_start = sys_off + calc_offset + apps_len;
             if (row as usize) >= extras_start {
                 let ordered = ctrl.ordered_extras();
                 if let Some(e) = ordered.get(row as usize - extras_start) {
@@ -66,7 +73,7 @@ pub(crate) fn make_apps_row(ctrl: &SpotController, row: NSInteger) -> Option<Ret
             let owned = ivars
                 .results
                 .borrow()
-                .get(row as usize)
+                .get(row as usize - sys_off)
                 .copied()
                 .and_then(|idx| {
                     ivars
@@ -92,7 +99,7 @@ pub(crate) fn make_apps_row(ctrl: &SpotController, row: NSInteger) -> Option<Ret
             let icon_view = unsafe {
                 NSImageView::initWithFrame(
                     NSImageView::alloc(mtm),
-                    NSRect::new(NSPoint::new(12.0, 8.0), NSSize::new(32.0, 32.0)),
+                    NSRect::new(NSPoint::new(18.0 + ROW_SHIFT, 8.0), NSSize::new(32.0, 32.0)),
                 )
             };
             icon_view.setImage(Some(&icon));
@@ -104,7 +111,7 @@ pub(crate) fn make_apps_row(ctrl: &SpotController, row: NSInteger) -> Option<Ret
                 mtm,
             );
             name_label.setFrame(NSRect::new(
-                NSPoint::new(58.0, ROW_H - 22.0),
+                NSPoint::new(64.0 + ROW_SHIFT, ROW_H - 22.0),
                 NSSize::new(ROW_W - 70.0, 18.0),
             ));
             let name_font =
@@ -117,7 +124,7 @@ pub(crate) fn make_apps_row(ctrl: &SpotController, row: NSInteger) -> Option<Ret
                 mtm,
             );
             sub_label.setFrame(NSRect::new(
-                NSPoint::new(58.0, 8.0),
+                NSPoint::new(64.0 + ROW_SHIFT, 8.0),
                 NSSize::new(ROW_W - 70.0, 18.0),
             ));
             sub_label.setFont(Some(&NSFont::systemFontOfSize(11.5)));

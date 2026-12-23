@@ -5,20 +5,22 @@ pub mod data;
 use objc2::rc::Retained;
 use objc2::{msg_send, sel, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
-    NSButton, NSColor, NSFont, NSFontWeightSemibold,
-    NSLineBreakMode, NSTextField, NSView,
+    NSButton, NSColor, NSFont, NSFontWeightSemibold, NSLineBreakMode, NSTextAlignment,
+    NSTextField, NSView,
 };
-use objc2_foundation::{NSInteger, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSInteger, NSPoint, NSRect, NSSize, NSString, NSUserDefaults};
 
 use crate::core::controller::SpotController;
-use crate::core::panel::ROW_W;
+use crate::core::panel::{ROW_SHIFT, ROW_W};
 use crate::features::emoji::data::EMOJI;
 
 #[derive(Clone)]
 pub(crate) enum EmojiRow {
     Header(String),
-    /// Start index into the flat emoji results for this grid row.
-    Items(usize),
+    /// (start, count) in the flat emoji results for this grid row.
+    /// The count keeps a section's last partial row from spilling
+    /// into the next section's glyphs.
+    Items(usize, usize),
 }
 
 pub(crate) const EMOJI_CATEGORIES: [&str; 7] = [
@@ -70,13 +72,15 @@ pub(crate) fn emoji_category(cp: u32) -> &'static str {
 pub(crate) const EMOJI_COLS: usize = 10;
 pub(crate) const EMOJI_HEADER_H: f64 = 30.0;
 pub(crate) const EMOJI_ROW_H: f64 = 48.0;
+/// Recently-used list cap (persisted as comma-joined indices).
+pub(crate) const EMOJI_RECENTS_MAX: usize = 24;
 
 impl SpotController {
     pub(crate) fn emoji_table_row(&self, flat_pos: usize) -> usize {
         let rows = self.ivars().emoji_rows.borrow();
         for (idx, r) in rows.iter().enumerate() {
-            if let EmojiRow::Items(start) = r {
-                if flat_pos >= *start && flat_pos < start + EMOJI_COLS {
+            if let EmojiRow::Items(start, count) = r {
+                if flat_pos >= *start && flat_pos < start + count {
                     return idx;
                 }
             }
@@ -97,16 +101,66 @@ impl SpotController {
         self.table().reloadData();
     }
 
+    /// Load the persisted recents (launch only; written back on
+    /// each activation, never polled).
+    pub(crate) fn load_emoji_recents(&self) {
+        let defaults = NSUserDefaults::standardUserDefaults();
+        let mut out: Vec<usize> = Vec::new();
+        if let Some(s) = defaults.stringForKey(&NSString::from_str("emoji.recents")) {
+            for part in s.to_string().split(',') {
+                if let Ok(idx) = part.trim().parse::<usize>() {
+                    if idx < EMOJI.len() && !out.contains(&idx) {
+                        out.push(idx);
+                    }
+                }
+                if out.len() >= EMOJI_RECENTS_MAX {
+                    break;
+                }
+            }
+        }
+        *self.ivars().emoji_recents.borrow_mut() = out;
+    }
+
+    fn record_emoji_recent(&self, emoji_idx: usize) {
+        let joined = {
+            let ivars = self.ivars();
+            let mut recents = ivars.emoji_recents.borrow_mut();
+            recents.retain(|&i| i != emoji_idx);
+            recents.insert(0, emoji_idx);
+            recents.truncate(EMOJI_RECENTS_MAX);
+            recents
+                .iter()
+                .map(|i| i.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        unsafe {
+            NSUserDefaults::standardUserDefaults().setObject_forKey(
+                Some(&NSString::from_str(&joined)),
+                &NSString::from_str("emoji.recents"),
+            )
+        };
+    }
+
     pub(crate) fn activate_emoji_index(&self, result_idx: usize) {
         let ivars = self.ivars();
-        let glyph = {
+        let (glyph, emoji_idx) = {
             let results = ivars.results.borrow();
             let Some(&emoji_idx) = results.get(result_idx) else {
                 return;
             };
-            EMOJI.get(emoji_idx).map(|(g, _)| *g)
+            let glyph = EMOJI.get(emoji_idx).map(|(g, _)| *g);
+            (glyph, emoji_idx)
         };
-        let Some(glyph) = glyph else { return };
+        let Some(glyph) = glyph else {
+            // Enter with nothing resolvable still dismisses the panel.
+            self.hide_and_clear_query();
+            return;
+        };
+        self.record_emoji_recent(emoji_idx);
+        // Hide explicitly here (copy_and_paste's schedule_paste also
+        // hides) so an activation can never leave the panel behind.
+        self.hide_and_clear_query();
         self.copy_and_paste(glyph);
     }
 
@@ -132,8 +186,8 @@ pub(crate) fn make_emoji_row(ctrl: &SpotController, row: NSInteger) -> Option<Re
                             mtm,
                         );
                         label.setFrame(NSRect::new(
-                            NSPoint::new(14.0, 7.0),
-                            NSSize::new(ROW_W - 20.0, 16.0),
+                            NSPoint::new(5.0 + ROW_SHIFT, 7.0),
+                            NSSize::new(ROW_W - 10.0, 16.0),
                         ));
                         let font = unsafe {
                             NSFont::systemFontOfSize_weight(11.5, NSFontWeightSemibold)
@@ -145,7 +199,7 @@ pub(crate) fn make_emoji_row(ctrl: &SpotController, row: NSInteger) -> Option<Re
                         unsafe { view.addSubview(&label) };
                         Some(view)
                     }
-                    Some(EmojiRow::Items(start)) => {
+                    Some(EmojiRow::Items(start, count)) => {
                         let mtm = ctrl.mtm();
                         let view = unsafe {
                             NSView::initWithFrame(
@@ -159,32 +213,51 @@ pub(crate) fn make_emoji_row(ctrl: &SpotController, row: NSInteger) -> Option<Re
                         let results = ivars.results.borrow();
                         let selected = ivars.selected_emoji.get();
                         let font = NSFont::systemFontOfSize(26.0);
-                        for col in 0..EMOJI_COLS {
+                        for col in 0..count.min(EMOJI_COLS) {
                             let pos = start + col;
                             let Some(&emoji_idx) = results.get(pos) else {
                                 break;
                             };
                             let (glyph, _) = EMOJI[emoji_idx];
+                            // Center each 56pt button in its cell so
+                            // the grid has equal left/right padding.
+                            let cell_w = ROW_W / EMOJI_COLS as f64;
+                            let btn_x = col as f64 * cell_w + (cell_w - 56.0) / 2.0 + ROW_SHIFT;
                             let button = unsafe {
                                 NSButton::initWithFrame(
                                     NSButton::alloc(mtm),
                                     NSRect::new(
-                                        NSPoint::new(10.0 + col as f64 * 64.0, 2.0),
+                                        NSPoint::new(btn_x, 2.0),
                                         NSSize::new(56.0, EMOJI_ROW_H - 4.0),
                                     ),
                                 )
                             };
-                            button.setTitle(&NSString::from_str(glyph));
-                            button.setFont(Some(&font));
+                            button.setTitle(&NSString::from_str(""));
                             button.setBordered(false);
                             button.setTag(pos as NSInteger);
                             unsafe {
                                 button.setTarget(Some(ctrl));
                                 button.setAction(Some(sel!(emojiClicked:)));
                             }
+                            // The glyph lives on a centered label
+                            // under the (transparent) button: button
+                            // titles right-align in AppKit and ignore
+                            // cell/attributed alignment here, which
+                            // shifted the whole grid ~15pt right. The
+                            // button stays on top for clicks; the
+                            // selection highlight is drawn on the
+                            // label when selected.
+                            let label =
+                                NSTextField::labelWithString(&NSString::from_str(glyph), mtm);
+                            label.setFrame(NSRect::new(
+                                NSPoint::new(btn_x, 2.0),
+                                NSSize::new(56.0, EMOJI_ROW_H - 4.0),
+                            ));
+                            label.setFont(Some(&font));
+                            label.setAlignment(NSTextAlignment::Center);
                             if pos == selected {
-                                button.setWantsLayer(true);
-                                if let Some(layer) = button.layer() {
+                                label.setWantsLayer(true);
+                                if let Some(layer) = label.layer() {
                                     let bg =
                                         NSColor::unemphasizedSelectedContentBackgroundColor();
                                     let cg = bg.CGColor();
@@ -196,6 +269,7 @@ pub(crate) fn make_emoji_row(ctrl: &SpotController, row: NSInteger) -> Option<Re
                                     }
                                 }
                             }
+                            unsafe { view.addSubview(&label) };
                             unsafe { view.addSubview(&button) };
                         }
                         Some(view)

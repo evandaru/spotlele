@@ -163,6 +163,12 @@ extern "C" fn tap_callback(
     } else {
         None
     };
+    if mode.is_none() {
+        if let Some(idx) = ctrl.custom_hotkey_index(keycode, flags) {
+            ctrl.run_custom_command(idx);
+            return ptr::null_mut();
+        }
+    }
     match mode {
         Some(m) => {
             ctrl.toggle_mode(m);

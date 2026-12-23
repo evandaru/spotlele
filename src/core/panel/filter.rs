@@ -49,12 +49,26 @@ impl SpotController {
             }
             Mode::Emoji => {
                 if query_empty {
-                    // Frequently used (curated head of the table), then the
-                    // full list grouped by category.
-                    let mut flat: Vec<usize> = (0..EMOJI.len().min(120)).collect();
+                    // Recently used first (persisted MRU), then the
+                    // curated Frequently Used head, then the full
+                    // list grouped by category.
+                    let mut flat: Vec<usize> = Vec::new();
+                    let recents: Vec<usize> = ivars.emoji_recents.borrow().clone();
+                    if !recents.is_empty() {
+                        new_emoji_rows.push(EmojiRow::Header("Recents".to_string()));
+                        let base = flat.len();
+                        flat.extend(recents.iter().copied());
+                        for off in (0..recents.len()).step_by(EMOJI_COLS) {
+                            let count = EMOJI_COLS.min(recents.len() - off);
+                            new_emoji_rows.push(EmojiRow::Items(base + off, count));
+                        }
+                    }
+                    let freq_start = flat.len();
+                    flat.extend((0..EMOJI.len().min(120)).collect::<Vec<usize>>());
                     new_emoji_rows.push(EmojiRow::Header("Frequently Used".to_string()));
-                    for start in (0..flat.len()).step_by(EMOJI_COLS) {
-                        new_emoji_rows.push(EmojiRow::Items(start));
+                    for start in (freq_start..flat.len()).step_by(EMOJI_COLS) {
+                        let count = EMOJI_COLS.min(flat.len() - start);
+                        new_emoji_rows.push(EmojiRow::Items(start, count));
                     }
                     for cat in EMOJI_CATEGORIES {
                         let idxs: Vec<usize> = EMOJI
@@ -73,7 +87,8 @@ impl SpotController {
                         let base = flat.len();
                         flat.extend(idxs.iter().copied());
                         for off in (0..idxs.len()).step_by(EMOJI_COLS) {
-                            new_emoji_rows.push(EmojiRow::Items(base + off));
+                            let count = EMOJI_COLS.min(idxs.len() - off);
+                            new_emoji_rows.push(EmojiRow::Items(base + off, count));
                         }
                     }
                     flat
@@ -108,7 +123,8 @@ impl SpotController {
                     if !flat.is_empty() {
                         new_emoji_rows.push(EmojiRow::Header("Results".to_string()));
                         for start in (0..flat.len()).step_by(EMOJI_COLS) {
-                            new_emoji_rows.push(EmojiRow::Items(start));
+                            let count = EMOJI_COLS.min(flat.len() - start);
+                            new_emoji_rows.push(EmojiRow::Items(start, count));
                         }
                     }
                     flat
@@ -121,7 +137,11 @@ impl SpotController {
             *ivars.sync_extras.borrow_mut() = if query_empty {
                 Vec::new()
             } else {
-                crate::features::search::sync_extras(&query, &cats)
+                crate::features::search::sync_extras(
+                    &query,
+                    &cats,
+                    &ivars.custom_commands.borrow(),
+                )
             };
             // Lazy index: first real file query (2+ chars, a file
             // category on) kicks the background build; the guard makes
@@ -226,8 +246,44 @@ impl SpotController {
                 )
                 .cloned(),
         );
-        out.extend(sync.iter().cloned());
+        // System/custom rows are rendered before Applications (see
+        // row_kind / make_apps_row), so only the web row of the
+        // sync extras belongs at the tail here.
+        out.extend(
+            sync.iter()
+                .filter(|r| {
+                    !matches!(r, SearchResult::System(_) | SearchResult::Custom { .. })
+                })
+                .cloned(),
+        );
         out
+    }
+
+    /// Top-segment rows (system actions + custom commands) sit
+    /// above every other result so the commands the user types
+    /// most often are one Enter away.
+    pub(crate) fn top_result_at(
+        &self,
+        row: usize,
+    ) -> Option<crate::features::search::SearchResult> {
+        use crate::features::search::SearchResult;
+        self.ivars()
+            .sync_extras
+            .borrow()
+            .iter()
+            .filter(|r| matches!(r, SearchResult::System(_) | SearchResult::Custom { .. }))
+            .nth(row)
+            .cloned()
+    }
+
+    pub(crate) fn top_row_count(&self) -> usize {
+        use crate::features::search::SearchResult;
+        self.ivars()
+            .sync_extras
+            .borrow()
+            .iter()
+            .filter(|r| matches!(r, SearchResult::System(_) | SearchResult::Custom { .. }))
+            .count()
     }
 
     pub(crate) fn select_row(&self, row: usize) {
@@ -269,6 +325,13 @@ impl SpotController {
             (cur as i32 + delta).clamp(0, n as i32 - 1) as usize
         };
         self.select_row(next);
+        if ivars.mode.get() == Mode::Clipboard {
+            // Redraw so the newly selected row's image enlarges
+            // (reloadData drops the selection, so re-apply it).
+            self.table().reloadData();
+            self.select_row(next);
+            self.resize_panel();
+        }
     }
 
     /// What a table row represents (Apps mode), for context menu / drag.
@@ -277,7 +340,13 @@ impl SpotController {
         if ivars.mode.get() != Mode::Apps {
             return None;
         }
-        // Display order: Applications -> Calculator -> extras.
+        // Display order: System actions -> Applications ->
+        // Calculator -> extras.
+        let sys_off = self.top_row_count();
+        if row < sys_off {
+            return self.top_result_at(row).map(RowKind::Extra);
+        }
+        let row = row - sys_off;
         let apps_len = ivars.results.borrow().len();
         if row < apps_len {
             let idx = ivars.results.borrow().get(row).copied()?;
@@ -331,6 +400,7 @@ impl SpotController {
                 let s = NSString::from_str(&text);
                 Some(ProtocolObject::from_retained(s))
             }
+            RowKind::Extra(SearchResult::System(_) | SearchResult::Custom { .. }) => None,
         }
     }
 }
