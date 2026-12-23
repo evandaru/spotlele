@@ -20,7 +20,7 @@ use objc2_app_kit::{
     NSFontWeightMedium, NSStatusWindowLevel,
 };
 use objc2_foundation::{
-    ns_string, MainThreadMarker, NSIndexSet, NSInteger, NSObjectProtocol, NSPoint,
+    ns_string, MainThreadMarker, NSIndexSet, NSInteger, NSObjectProtocol, NSPoint, NSRange,
     NSRect, NSSize, NSString, NSTimer,
 };
 
@@ -34,13 +34,20 @@ use crate::features::emoji::{
 };
 use crate::features::emoji::data::EMOJI;
 use crate::core::input::{
-    ax_trusted, install_tap, mods_of, CGPathCreateWithRoundedRect, CGPathRelease, TAP_PORT,
+    ax_trusted, install_tap, mods_of, CGEventGetIntegerValueField, CGPathCreateWithRoundedRect,
+    CGPathRelease, TAP_PORT,
 };
 use crate::core::controller::SpotController;
 
 pub(crate) const WIDTH: f64 = 680.0;
 pub(crate) const SEARCH_H: f64 = 56.0;
 pub(crate) const ROW_H: f64 = 48.0;
+/// Horizontal inset of the results scroll view inside the panel.
+pub(crate) const ROW_INSET: f64 = 18.0;
+/// Width shared by scroll view, table, column, and every row view
+/// (panel width minus both insets). Row labels are sized from this
+/// so they can never overflow the row.
+pub(crate) const ROW_W: f64 = WIDTH - 2.0 * ROW_INSET;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum Mode {

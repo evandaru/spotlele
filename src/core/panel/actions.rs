@@ -1,11 +1,9 @@
 //! Panel show/hide toggling and Enter/double-click activation dispatch.
+use std::path::PathBuf;
+
 use super::*;
 
 impl SpotController {
-    pub(crate) fn toggle_panel(&self) {
-        self.toggle_mode(Mode::Apps);
-    }
-
     pub(crate) fn toggle_mode(&self, mode: Mode) {
         let ivars = self.ivars();
         if ivars.visible.get() && ivars.mode.get() == mode {
@@ -15,15 +13,36 @@ impl SpotController {
         }
     }
 
+    /// Focus the search field with the caret at the end and no
+    /// selection. Plain becomeFirstResponder() selects all text,
+    /// which would make the next typed character replace the whole
+    /// (preserved) query.
+    fn focus_search_end(&self) {
+        let Some(search) = self.ivars().search.get() else {
+            return;
+        };
+        search.becomeFirstResponder();
+        let editor: Retained<AnyObject> = unsafe { msg_send![&**search, currentEditor] };
+        let len = search.stringValue().len() as usize;
+        let _: () = unsafe {
+            msg_send![
+                &*editor,
+                setSelectedRange: NSRange {
+                    location: len,
+                    length: 0
+                }
+            ]
+        };
+    }
+
     pub(crate) fn show_panel_mode(&self, mode: Mode) {
         let ivars = self.ivars();
         let prev_mode = ivars.mode.get();
         ivars.mode.set(mode);
+        // A preview never survives (re)showing the panel in any mode.
+        self.close_preview();
         if mode == Mode::Apps {
-            *ivars.apps.borrow_mut() = scan_apps();
-            // Refresh the filename index in the background if stale
-            // (>30 s); the live snapshot keeps serving until replaced.
-            crate::features::search::files::ensure_index_async();
+            self.refresh_apps_if_stale();
         }
         if let Some(search) = ivars.search.get() {
             // Preserve the typed query when reopening the same mode
@@ -55,9 +74,7 @@ impl SpotController {
         }
         self.layout();
         panel.makeKeyAndOrderFront(None);
-        if let Some(search) = ivars.search.get() {
-            search.becomeFirstResponder();
-        }
+        self.focus_search_end();
         // Permission may have been granted while we were running: retry.
         if TAP_PORT.load(Ordering::Relaxed).is_null() && ax_trusted() {
             install_tap(self);
@@ -76,23 +93,19 @@ impl SpotController {
         Some(panel)
     }
 
-    /// Close the QuickLook preview panel if it is showing.
+    /// Close the QuickLook preview panel if it is showing, handing
+    /// key status and first-responder back to the search field.
     pub(crate) fn close_preview(&self) {
         let ivars = self.ivars();
         ivars.preview_item.borrow_mut().take();
         if let Some(panel) = ivars.preview_panel.get() {
             panel.orderOut(None);
         }
-        ivars.preview_just_closed.set(false);
-        // Hand key status back to the search panel (still visible
-        // behind the preview) so typing continues seamlessly.
         if ivars.visible.get() {
             if let Some(panel) = ivars.panel.get() {
                 panel.makeKeyAndOrderFront(None);
             }
-            if let Some(search) = ivars.search.get() {
-                search.becomeFirstResponder();
-            }
+            self.focus_search_end();
         }
     }
 
@@ -119,40 +132,33 @@ impl SpotController {
         }
     }
 
-    /// Space-bar QuickLook toggle for the selected row. Returns true
-    /// when the keypress was consumed (preview opened or just closed),
-    /// false when it should fall through as a literal space typed
-    /// into the query. The press that finds the preview already gone
-    /// (closed via the panel's own Esc/close button) also falls
-    /// through, so multi-word queries remain typable after a preview.
-    pub(crate) fn toggle_preview(&self) -> bool {
-        let ivars = self.ivars();
-        if self.preview_is_open() {
-            self.close_preview();
-            ivars.preview_just_closed.set(true);
-            return true;
-        }
-        if ivars.preview_item.borrow().is_some() {
-            // Stale item: panel was closed externally. This press is
-            // the literal separator before the next query word.
-            ivars.preview_item.borrow_mut().take();
-            ivars.preview_just_closed.set(true);
-            return false;
-        }
-        if ivars.preview_just_closed.get() {
-            ivars.preview_just_closed.set(false);
-            return false;
-        }
+    /// Path of the selected row if it is an app or a file (both are
+    /// QuickLook-previewable); None for calculator/web/no row.
+    fn selected_preview_path(&self) -> Option<PathBuf> {
         let sel = self.table().selectedRow();
         let row = if sel >= 0 { sel as usize } else { 0 };
-        let path = match self.row_kind(row) {
+        match self.row_kind(row) {
             Some(RowKind::App(p)) => Some(p),
             Some(RowKind::Extra(crate::features::search::SearchResult::File {
                 path, ..
             })) => Some(path),
             _ => None,
-        };
-        let Some(path) = path else {
+        }
+    }
+
+    /// Cmd+Y toggle: opens the preview for the selected app/file, or
+    /// closes it if already open. Returns true when the keypress was
+    /// consumed. Space is never involved (it stays a literal space).
+    pub(crate) fn toggle_preview(&self) -> bool {
+        let ivars = self.ivars();
+        if self.preview_is_open() {
+            self.close_preview();
+            return true;
+        }
+        // Stale item (panel closed via its own Esc/close button):
+        // drop it and open fresh for the current selection.
+        ivars.preview_item.borrow_mut().take();
+        let Some(path) = self.selected_preview_path() else {
             return false;
         };
         let Some(panel) = self.preview_panel() else {
@@ -164,8 +170,46 @@ impl SpotController {
             panel.setDelegate(Some(self));
         }
         unsafe { panel.reloadData() };
+        ivars.preview_expect_resign.set(true);
         panel.makeKeyAndOrderFront(None);
         true
+    }
+
+    /// After Up/Down moved the selection while a preview is open:
+    /// point the preview at the new row, or close it when the new
+    /// row has nothing previewable (calculator/web).
+    pub(crate) fn preview_follow_selection(&self) {
+        if !self.preview_is_open() {
+            return;
+        }
+        match self.selected_preview_path() {
+            Some(path) => {
+                *self.ivars().preview_item.borrow_mut() = Some(path);
+                if let Some(panel) = self.ivars().preview_panel.get() {
+                    unsafe {
+                        panel.reloadData();
+                        panel.refreshCurrentPreviewItem();
+                    }
+                }
+            }
+            None => self.close_preview(),
+        }
+    }
+
+    /// Rescan /Applications at most once a minute (synchronous scan
+    /// on every panel open was work the launcher otherwise never
+    /// needs). A newly installed app may appear up to 60 s late.
+    pub(crate) fn refresh_apps_if_stale(&self) {
+        let ivars = self.ivars();
+        let fresh = ivars
+            .apps_scanned_at
+            .borrow()
+            .map(|t| t.elapsed() < std::time::Duration::from_secs(60))
+            .unwrap_or(false);
+        if !fresh {
+            *ivars.apps.borrow_mut() = scan_apps();
+            *ivars.apps_scanned_at.borrow_mut() = Some(std::time::Instant::now());
+        }
     }
 
     pub(crate) fn hide_panel(&self) {
@@ -174,6 +218,7 @@ impl SpotController {
             return;
         }
         self.close_preview();
+        crate::features::search::invalidate_file_search(self);
         ivars.visible.set(false);
         self.panel().orderOut(None);
     }

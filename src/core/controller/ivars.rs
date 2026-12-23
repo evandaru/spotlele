@@ -18,6 +18,7 @@ pub(crate) struct SpotControllerIvars {
     pub(crate) sc_clip_btn: OnceCell<Retained<NSButton>>,
     pub(crate) sc_emoji_btn: OnceCell<Retained<NSButton>>,
     pub(crate) sc_shot_btn: OnceCell<Retained<NSButton>>,
+    pub(crate) sc_ql_btn: OnceCell<Retained<NSButton>>,
     pub(crate) login_check: OnceCell<Retained<NSButton>>,
     pub(crate) pause_check: OnceCell<Retained<NSButton>>,
     pub(crate) clip_timer: OnceCell<Retained<NSTimer>>,
@@ -29,6 +30,7 @@ pub(crate) struct SpotControllerIvars {
     pub(crate) ap_btns: RefCell<Vec<Retained<NSButton>>>,
     pub(crate) settings_cards: RefCell<Vec<Retained<NSView>>>,
     pub(crate) apps: RefCell<Vec<AppEntry>>,
+    pub(crate) apps_scanned_at: RefCell<Option<std::time::Instant>>,
     pub(crate) results: RefCell<Vec<usize>>,
     pub(crate) emoji_rows: RefCell<Vec<EmojiRow>>,
     pub(crate) clipboard: RefCell<Vec<ClipEntry>>,
@@ -53,8 +55,9 @@ pub(crate) struct SpotControllerIvars {
     pub(crate) ctx_monitor: OnceCell<Retained<AnyObject>>,
     pub(crate) hover_monitor: OnceCell<Retained<AnyObject>>,
     pub(crate) preview_item: RefCell<Option<PathBuf>>,
+    pub(crate) preview_expect_resign: Cell<bool>,
+    pub(crate) menu_tracking: Cell<bool>,
     pub(crate) preview_panel: OnceCell<Retained<QLPreviewPanel>>,
-    /// Set when a Space-press just closed the preview: the next Space
-    /// press is allowed through as a literal space in the query.
-    pub(crate) preview_just_closed: Cell<bool>,
+    pub(crate) thumb_cache: RefCell<Vec<(PathBuf, Retained<NSImage>)>>,
+    pub(crate) thumb_inflight: RefCell<HashSet<PathBuf>>,
 }

@@ -27,7 +27,7 @@ use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
 use crate::core::config::SearchCats;
 use crate::core::controller::SpotController;
-use crate::core::panel::{RowKind, ROW_H, WIDTH};
+use crate::core::panel::{RowKind, ROW_H, ROW_W};
 
 #[derive(Clone)]
 pub(crate) enum SearchResult {
@@ -49,7 +49,9 @@ static PENDING: Mutex<Option<(u64, Vec<SearchResult>)>> = Mutex::new(None);
 /// workers compare after a short debounce and abort if superseded.
 pub(crate) static SEARCH_GEN: AtomicU64 = AtomicU64::new(0);
 
-/// Synchronous categories (cheap, main thread): only Websites remains.
+/// Synchronous web row (cheap, main thread). File results are
+    /// produced separately by `files::instant_search` in the same
+    /// apply_filter pass.
 pub(crate) fn sync_extras(query: &str, cats: &SearchCats) -> Vec<SearchResult> {
     let q = query.trim();
     if cats.websites && q.chars().count() >= 2 {
@@ -83,7 +85,11 @@ pub(crate) fn spawn_worker(
             return;
         }
         if let Ok(mut slot) = PENDING.lock() {
-            *slot = Some((gen, out));
+            // Re-check under the lock: a stale worker must never
+            // overwrite a newer worker's pending results.
+            if SEARCH_GEN.load(std::sync::atomic::Ordering::SeqCst) == gen {
+                *slot = Some((gen, out));
+            }
         }
         let ctrl = unsafe { &*(ctrl_ptr as *const AnyObject) };
         unsafe {
@@ -106,6 +112,18 @@ pub(crate) fn url_escape(s: &str) -> String {
         }
     }
     out
+}
+
+/// Invalidate any in-flight file search: bump the generation (late
+/// worker results are dropped) and signal-kill the active mdfind.
+/// Called when the panel hides, the mode switches, or results are
+/// otherwise superseded outside of apply_filter's per-keystroke bump.
+pub(crate) fn invalidate_file_search(ctrl: &SpotController) {
+    let ivars = ctrl.ivars();
+    let gen = ivars.search_gen.get() + 1;
+    ivars.search_gen.set(gen);
+    SEARCH_GEN.store(gen, std::sync::atomic::Ordering::SeqCst);
+    files::kill_active_mdfind();
 }
 
 impl SpotController {
@@ -234,7 +252,7 @@ pub(crate) fn make_extra_row(
     let view = unsafe {
         NSView::initWithFrame(
             NSView::alloc(mtm),
-            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(WIDTH - 20.0, ROW_H)),
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(ROW_W, ROW_H)),
         )
     };
     let (icon_image, title, subtitle, preview_path): (
@@ -282,14 +300,14 @@ pub(crate) fn make_extra_row(
         icon_view.setImageScaling(NSImageScaling::ScaleProportionallyDown);
         unsafe { view.addSubview(&icon_view) };
         if let Some(path) = &preview_path {
-            thumbnail::request_preview(path, &icon_view);
+            thumbnail::request_preview(ctrl, path, &icon_view);
         }
     }
 
     let main_label = NSTextField::labelWithString(&NSString::from_str(&title), mtm);
     main_label.setFrame(NSRect::new(
         NSPoint::new(58.0, ROW_H - 22.0),
-        NSSize::new(WIDTH - 90.0, 18.0),
+        NSSize::new(ROW_W - 70.0, 18.0),
     ));
     main_label.setFont(Some(&NSFont::systemFontOfSize(14.5)));
     main_label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
@@ -299,7 +317,7 @@ pub(crate) fn make_extra_row(
         let sub_label = NSTextField::labelWithString(&NSString::from_str(&subtitle), mtm);
         sub_label.setFrame(NSRect::new(
             NSPoint::new(58.0, 8.0),
-            NSSize::new(WIDTH - 90.0, 18.0),
+            NSSize::new(ROW_W - 70.0, 18.0),
         ));
         sub_label.setFont(Some(&NSFont::systemFontOfSize(11.5)));
         sub_label.setTextColor(Some(&NSColor::secondaryLabelColor()));

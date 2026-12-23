@@ -17,7 +17,7 @@ pub(crate) fn make_apps_row(ctrl: &SpotController, row: NSInteger) -> Option<Ret
                                 NSView::alloc(mtm),
                                 NSRect::new(
                                     NSPoint::new(0.0, 0.0),
-                                    NSSize::new(WIDTH - 20.0, ROW_H),
+                                    NSSize::new(ROW_W, ROW_H),
                                 ),
                             )
                         };
@@ -44,7 +44,7 @@ pub(crate) fn make_apps_row(ctrl: &SpotController, row: NSInteger) -> Option<Ret
                         );
                         main_label.setFrame(NSRect::new(
                             NSPoint::new(58.0, ROW_H / 2.0 - 9.0),
-                            NSSize::new(WIDTH - 90.0, 22.0),
+                            NSSize::new(ROW_W - 70.0, 22.0),
                         ));
                         main_label.setFont(Some(&NSFont::boldSystemFontOfSize(17.0)));
                         main_label.setMaximumNumberOfLines(1);
@@ -83,7 +83,7 @@ pub(crate) fn make_apps_row(ctrl: &SpotController, row: NSInteger) -> Option<Ret
             let view = unsafe {
                 NSView::initWithFrame(
                     NSView::alloc(mtm),
-                    NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(WIDTH - 20.0, ROW_H)),
+                    NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(ROW_W, ROW_H)),
                 )
             };
 
@@ -105,7 +105,7 @@ pub(crate) fn make_apps_row(ctrl: &SpotController, row: NSInteger) -> Option<Ret
             );
             name_label.setFrame(NSRect::new(
                 NSPoint::new(58.0, ROW_H - 22.0),
-                NSSize::new(WIDTH - 90.0, 18.0),
+                NSSize::new(ROW_W - 70.0, 18.0),
             ));
             let name_font =
                 unsafe { NSFont::systemFontOfSize_weight(14.5, NSFontWeightMedium) };
@@ -118,7 +118,7 @@ pub(crate) fn make_apps_row(ctrl: &SpotController, row: NSInteger) -> Option<Ret
             );
             sub_label.setFrame(NSRect::new(
                 NSPoint::new(58.0, 8.0),
-                NSSize::new(WIDTH - 90.0, 18.0),
+                NSSize::new(ROW_W - 70.0, 18.0),
             ));
             sub_label.setFont(Some(&NSFont::systemFontOfSize(11.5)));
             sub_label.setTextColor(Some(&NSColor::secondaryLabelColor()));

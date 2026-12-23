@@ -134,6 +134,7 @@ pub(crate) struct Shortcuts {
     pub(crate) clipboard: Shortcut,
     pub(crate) emoji: Shortcut,
     pub(crate) screenshot: Shortcut,
+    pub(crate) quicklook: Shortcut,
 }
 
 impl Default for Shortcuts {
@@ -155,6 +156,10 @@ impl Default for Shortcuts {
                 keycode: 1,
                 mods: MOD_CMD | MOD_CTRL,
             },
+            quicklook: Shortcut {
+                keycode: 16, // ANSI_Y
+                mods: MOD_CMD,
+            },
         }
     }
 }
@@ -165,7 +170,8 @@ impl Shortcuts {
             0 => self.search,
             1 => self.clipboard,
             2 => self.emoji,
-            _ => self.screenshot,
+            3 => self.screenshot,
+            _ => self.quicklook,
         }
     }
 
@@ -174,7 +180,8 @@ impl Shortcuts {
             0 => self.search = sc,
             1 => self.clipboard = sc,
             2 => self.emoji = sc,
-            _ => self.screenshot = sc,
+            3 => self.screenshot = sc,
+            _ => self.quicklook = sc,
         }
     }
 }
@@ -187,6 +194,7 @@ pub(crate) fn load_shortcuts() -> Shortcuts {
         (1, "shortcut.clipboard"),
         (2, "shortcut.emoji"),
         (3, "shortcut.screenshot"),
+        (4, "shortcut.quicklook"),
     ] {
         let key_s = NSString::from_str(key);
         if let Some(s) = defaults.stringForKey(&key_s) {
@@ -212,7 +220,8 @@ pub(crate) fn save_shortcut(slot: usize, sc: Shortcut) {
         0 => "shortcut.search",
         1 => "shortcut.clipboard",
         2 => "shortcut.emoji",
-        _ => "shortcut.screenshot",
+        3 => "shortcut.screenshot",
+        _ => "shortcut.quicklook",
     };
     let defaults = NSUserDefaults::standardUserDefaults();
     let value = NSString::from_str(&format!("{}:{}", sc.keycode, sc.mods));

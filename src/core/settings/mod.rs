@@ -221,6 +221,9 @@ impl SpotController {
         if let Some(b) = ivars.sc_shot_btn.get() {
             b.setTitle(&NSString::from_str(&self.shortcut_display(3)));
         }
+        if let Some(b) = ivars.sc_ql_btn.get() {
+            b.setTitle(&NSString::from_str(&self.shortcut_display(4)));
+        }
     }
 
     pub(crate) fn open_settings(&self) {

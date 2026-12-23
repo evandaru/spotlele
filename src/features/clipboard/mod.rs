@@ -14,7 +14,7 @@ use objc2_app_kit::{
 use objc2_app_kit::NSStringPboardType;
 use objc2_foundation::{ns_string, NSData, NSInteger, NSPoint, NSRect, NSSize, NSString};
 
-use crate::core::panel::{Mode, WIDTH};
+use crate::core::panel::{Mode, ROW_W};
 use crate::core::util::now_secs;
 use crate::core::controller::SpotController;
 
@@ -293,7 +293,7 @@ pub(crate) fn make_clipboard_row(ctrl: &SpotController, row: NSInteger) -> Optio
                                 NSView::alloc(mtm),
                                 NSRect::new(
                                     NSPoint::new(0.0, 0.0),
-                                    NSSize::new(WIDTH - 20.0, CLIP_ROW_H),
+                                    NSSize::new(ROW_W, CLIP_ROW_H),
                                 ),
                             )
                         };
@@ -325,7 +325,7 @@ pub(crate) fn make_clipboard_row(ctrl: &SpotController, row: NSInteger) -> Optio
                             NSTextField::labelWithString(&NSString::from_str(&preview), mtm);
                         main_label.setFrame(NSRect::new(
                             NSPoint::new(52.0, 22.0),
-                            NSSize::new(WIDTH - 220.0, 34.0),
+                            NSSize::new(ROW_W - 200.0, 34.0),
                         ));
                         main_label.setFont(Some(&NSFont::systemFontOfSize(13.0)));
                         main_label.setMaximumNumberOfLines(2);
@@ -339,7 +339,7 @@ pub(crate) fn make_clipboard_row(ctrl: &SpotController, row: NSInteger) -> Optio
                         );
                         sub_label.setFrame(NSRect::new(
                             NSPoint::new(52.0, 6.0),
-                            NSSize::new(WIDTH - 220.0, 14.0),
+                            NSSize::new(ROW_W - 200.0, 14.0),
                         ));
                         sub_label.setFont(Some(&NSFont::systemFontOfSize(11.0)));
                         sub_label.setTextColor(Some(&NSColor::secondaryLabelColor()));
@@ -352,7 +352,7 @@ pub(crate) fn make_clipboard_row(ctrl: &SpotController, row: NSInteger) -> Optio
                             mtm,
                         );
                         time_label.setFrame(NSRect::new(
-                            NSPoint::new(WIDTH - 210.0, 24.0),
+                            NSPoint::new(ROW_W - 190.0, 24.0),
                             NSSize::new(100.0, 15.0),
                         ));
                         time_label.setAlignment(NSTextAlignment::Right);
@@ -367,7 +367,7 @@ pub(crate) fn make_clipboard_row(ctrl: &SpotController, row: NSInteger) -> Optio
                                 mtm,
                             );
                             hotkey_label.setFrame(NSRect::new(
-                                NSPoint::new(WIDTH - 102.0, 24.0),
+                                NSPoint::new(ROW_W - 82.0, 24.0),
                                 NSSize::new(62.0, 15.0),
                             ));
                             hotkey_label.setFont(Some(&NSFont::systemFontOfSize(11.0)));
@@ -386,7 +386,7 @@ pub(crate) fn make_clipboard_row(ctrl: &SpotController, row: NSInteger) -> Optio
                                 NSView::alloc(mtm),
                                 NSRect::new(
                                     NSPoint::new(0.0, 0.0),
-                                    NSSize::new(WIDTH - 20.0, CLIP_ROW_H),
+                                    NSSize::new(ROW_W, CLIP_ROW_H),
                                 ),
                             )
                         };
@@ -414,7 +414,7 @@ pub(crate) fn make_clipboard_row(ctrl: &SpotController, row: NSInteger) -> Optio
                             NSTextField::labelWithString(ns_string!("Image"), mtm);
                         main_label.setFrame(NSRect::new(
                             NSPoint::new(72.0, 30.0),
-                            NSSize::new(WIDTH - 220.0, 17.0),
+                            NSSize::new(ROW_W - 200.0, 17.0),
                         ));
                         main_label.setFont(Some(&NSFont::systemFontOfSize(13.5)));
                         main_label.setMaximumNumberOfLines(1);
@@ -428,7 +428,7 @@ pub(crate) fn make_clipboard_row(ctrl: &SpotController, row: NSInteger) -> Optio
                         );
                         sub_label.setFrame(NSRect::new(
                             NSPoint::new(72.0, 8.0),
-                            NSSize::new(WIDTH - 220.0, 14.0),
+                            NSSize::new(ROW_W - 200.0, 14.0),
                         ));
                         sub_label.setMaximumNumberOfLines(1);
                         sub_label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
@@ -441,7 +441,7 @@ pub(crate) fn make_clipboard_row(ctrl: &SpotController, row: NSInteger) -> Optio
                             mtm,
                         );
                         time_label.setFrame(NSRect::new(
-                            NSPoint::new(WIDTH - 210.0, 24.0),
+                            NSPoint::new(ROW_W - 190.0, 24.0),
                             NSSize::new(100.0, 15.0),
                         ));
                         time_label.setAlignment(NSTextAlignment::Right);
@@ -456,7 +456,7 @@ pub(crate) fn make_clipboard_row(ctrl: &SpotController, row: NSInteger) -> Optio
                                 mtm,
                             );
                             hotkey_label.setFrame(NSRect::new(
-                                NSPoint::new(WIDTH - 102.0, 24.0),
+                                NSPoint::new(ROW_W - 82.0, 24.0),
                                 NSSize::new(62.0, 15.0),
                             ));
                             hotkey_label.setFont(Some(&NSFont::systemFontOfSize(11.0)));

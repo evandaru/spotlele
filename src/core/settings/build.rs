@@ -199,8 +199,8 @@ impl SpotController {
         // Shortcuts page
         let page_shortcuts = mk_page(&detail);
         page_title(&page_shortcuts, "Keyboard Shortcuts", h);
-        let card_shortcuts = settings_card(&page_shortcuts, 16.0, 104.0, 548.0, 248.0, &ivars.settings_cards);
-        settings_label(&card_shortcuts, "Global shortcuts", 16.0, 214.0, 300.0, 13.5, true);
+        let card_shortcuts = settings_card(&page_shortcuts, 16.0, 68.0, 548.0, 284.0, &ivars.settings_cards);
+        settings_label(&card_shortcuts, "Global shortcuts", 16.0, 252.0, 300.0, 13.5, true);
         let mk_shortcut_btn = |title: &str, action: Sel| -> Retained<NSButton> {
             unsafe {
                 NSButton::buttonWithTitle_target_action(
@@ -211,15 +211,16 @@ impl SpotController {
                 )
             }
         };
-        let shortcut_rows: [(&str, &str, Sel); 4] = [
+        let shortcut_rows: [(&str, &str, Sel); 5] = [
             ("Spotlele Search", "⌘Space", sel!(recordSearch:)),
             ("Clipboard History", "⌃⌘V", sel!(recordClipboard:)),
             ("Emoji Picker", "⌘⇧:", sel!(recordEmoji:)),
             ("Screenshot Selection", "⌃⌘S", sel!(recordScreenshot:)),
+            ("Quick Look Preview", "⌘Y", sel!(recordQuickLook:)),
         ];
         let mut sc_btns: Vec<Retained<NSButton>> = Vec::new();
         for (i, (label, title, action)) in shortcut_rows.iter().enumerate() {
-            let y = 178.0 - i as f64 * 36.0;
+            let y = 214.0 - i as f64 * 36.0;
             let btn = mk_shortcut_btn(title, *action);
             btn.setFrame(NSRect::new(
                 NSPoint::new(360.0, y),
@@ -258,7 +259,7 @@ impl SpotController {
             mtm,
         );
         sc_foot.setFrame(NSRect::new(
-            NSPoint::new(20.0, 88.0),
+            NSPoint::new(20.0, 52.0),
             NSSize::new(300.0, 15.0),
         ));
         sc_foot.setFont(Some(&NSFont::systemFontOfSize(11.0)));
@@ -394,6 +395,7 @@ impl SpotController {
         let _ = ivars.sc_clip_btn.set(sc_btns.remove(0));
         let _ = ivars.sc_emoji_btn.set(sc_btns.remove(0));
         let _ = ivars.sc_shot_btn.set(sc_btns.remove(0));
+        let _ = ivars.sc_ql_btn.set(sc_btns.remove(0));
         let _ = ivars.login_check.set(login);
         let _ = ivars.pause_check.set(pause);
         let _ = ivars.page_search.set(page_search);

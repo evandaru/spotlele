@@ -2,6 +2,7 @@
 //! forwards AppKit callbacks to the feature modules.
 
 use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::HashSet;
 use std::env;
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -13,7 +14,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
-    NSApplication, NSApplicationDelegate, NSButton, NSImageView,
+    NSApplication, NSApplicationDelegate, NSButton, NSImage, NSImageView,
     NSMenu, NSMenuDelegate, NSPasteboard, NSPasteboardWriting, NSSearchField, NSScrollView,
     NSStatusItem, NSTableColumn, NSTableView,
     NSTableViewDataSource, NSTableViewDelegate, NSTextField, NSTextFieldDelegate, NSView,
@@ -29,7 +30,7 @@ use objc2_quick_look_ui::{
 
 use crate::core::config::{load_shortcuts, save_shortcut, SearchCats, Shortcuts, SEARCH_CAT_DEFS};
 use crate::core::input::{
-    ax_trusted, install_tap, open_ax_settings, post_paste, prompt_ax_permission, PASTE_GUARD,
+    ax_trusted, install_tap, post_paste, prompt_ax_permission, PASTE_GUARD,
 };
 use crate::core::panel::{Mode, RowKind, SpotPanel};
 use crate::core::settings::set_launch_at_login;
@@ -107,16 +108,27 @@ define_class!(
                 }
                 _ => false,
             };
-            // While a QuickLook preview is up, resigning key to it
-            // must not hide the search panel behind it.
-            let preview_showing = self.ivars().preview_item.borrow().is_some();
-            if is_panel && !preview_showing && self.ivars().visible.get() {
+            // Resigning key because our QLPreviewPanel just took key
+            // (flag set in toggle_preview right before makeKey) must
+            // not hide the search panel behind it. The flag is
+            // consumed once; a later resign (user switching apps)
+            // hides panel + preview as before.
+            if is_panel && self.ivars().preview_expect_resign.get() {
+                self.ivars().preview_expect_resign.set(false);
+                return;
+            }
+            if is_panel && self.ivars().visible.get() {
                 self.hide_panel();
             }
         }
 
         #[unsafe(method(windowWillClose:))]
         fn window_will_close(&self, _notification: &NSNotification) {
+            // NOTE: QLPreviewPanel also posts willClose for its internal
+            // content windows while opening/reloading — clearing the
+            // preview item here would empty a just-opened preview.
+            // Stale items (panel closed via its own Esc/close) are
+            // detected by visibility checks in toggle_preview instead.
             if self.ivars().recording.get().is_some() {
                 self.ivars().recording.set(None);
                 self.refresh_shortcut_buttons();
@@ -210,6 +222,7 @@ define_class!(
     unsafe impl NSMenuDelegate for SpotController {
         #[unsafe(method(menuWillOpen:))]
         fn menuWillOpen(&self, menu: &NSMenu) {
+            self.ivars().menu_tracking.set(true);
             // clickedRow is not updated by right-clicks; derive the row
             // from the current event's location instead.
             let row = {
@@ -245,6 +258,11 @@ define_class!(
                 });
             }
         }
+
+        #[unsafe(method(menuDidClose:))]
+        fn menuDidClose(&self, _menu: &NSMenu) {
+            self.ivars().menu_tracking.set(false);
+        }
     }
 
     // SAFETY: QLPreviewPanelDataSource has no safety requirements.
@@ -270,22 +288,9 @@ define_class!(
     }
 
     impl SpotController {
-        #[unsafe(method(toggleSpotlele:))]
-        fn toggle_action(&self, _sender: Option<&AnyObject>) {
-            self.toggle_panel();
-        }
-
         #[unsafe(method(quitSpotlele:))]
         fn quit_action(&self, _sender: Option<&AnyObject>) {
             NSApplication::sharedApplication(self.mtm()).terminate(None);
-        }
-
-        #[unsafe(method(openAccessibilitySettings:))]
-        fn ax_action(&self, _sender: Option<&AnyObject>) {
-            open_ax_settings();
-            if ax_trusted() {
-                install_tap(self);
-            }
         }
 
         #[unsafe(method(launchSelected:))]
@@ -296,21 +301,16 @@ define_class!(
         /// Single-click activation (Apps/Clipboard). Emoji keeps using
         /// the double-action above: its click target does not map to
         /// the keyboard-driven emoji selection.
+        #[unsafe(method(thumbnailReady:))]
+        fn thumbnail_ready_action(&self, _sender: Option<&AnyObject>) {
+            self.thumbnail_ready();
+        }
+
         #[unsafe(method(launchSelectedSingle:))]
         fn launch_single_action(&self, _sender: Option<&AnyObject>) {
             if self.ivars().mode.get() != Mode::Emoji {
                 self.launch_selected_row();
             }
-        }
-
-        #[unsafe(method(toggleClipboard:))]
-        fn toggle_clipboard(&self, _sender: Option<&AnyObject>) {
-            self.toggle_mode(Mode::Clipboard);
-        }
-
-        #[unsafe(method(toggleEmoji:))]
-        fn toggle_emoji(&self, _sender: Option<&AnyObject>) {
-            self.toggle_mode(Mode::Emoji);
         }
 
         #[unsafe(method(openSettings:))]
@@ -339,6 +339,12 @@ define_class!(
         #[unsafe(method(recordScreenshot:))]
         fn record_screenshot(&self, _sender: Option<&AnyObject>) {
             self.ivars().recording.set(Some(3));
+            self.refresh_shortcut_buttons();
+        }
+
+        #[unsafe(method(recordQuickLook:))]
+        fn record_quicklook(&self, _sender: Option<&AnyObject>) {
+            self.ivars().recording.set(Some(4));
             self.refresh_shortcut_buttons();
         }
 
@@ -435,11 +441,6 @@ define_class!(
             }
         }
 
-        #[unsafe(method(takeScreenshot:))]
-        fn take_screenshot_action(&self, _sender: Option<&AnyObject>) {
-            self.take_screenshot();
-        }
-
         #[unsafe(method(screenshotDone:))]
         fn screenshot_done(&self, _sender: Option<&AnyObject>) {
             self.finish_screenshot();
@@ -449,7 +450,7 @@ define_class!(
         fn reset_shortcuts(&self, _sender: Option<&AnyObject>) {
             let defaults = Shortcuts::default();
             *self.ivars().shortcuts.borrow_mut() = defaults;
-            for slot in 0..4 {
+            for slot in 0..5 {
                 save_shortcut(slot, defaults.get(slot));
             }
             self.refresh_shortcut_buttons();

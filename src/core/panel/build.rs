@@ -107,14 +107,14 @@ impl SpotController {
                 NSTableView::alloc(mtm),
                 NSRect::new(
                     NSPoint::new(0.0, 0.0),
-                    NSSize::new(WIDTH - 20.0, MAX_ROWS as f64 * ROW_H),
+                    NSSize::new(ROW_W, MAX_ROWS as f64 * ROW_H),
                 ),
             )
         };
         let column = unsafe {
             NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm), ns_string!("app"))
         };
-        column.setWidth(WIDTH - 36.0);
+        column.setWidth(ROW_W);
         column.setResizingMask(NSTableColumnResizingOptions::AutoresizingMask);
         column.setEditable(false);
         unsafe { table.addTableColumn(&column) };
@@ -137,8 +137,8 @@ impl SpotController {
             NSScrollView::initWithFrame(
                 NSScrollView::alloc(mtm),
                 NSRect::new(
-                    NSPoint::new(10.0, 8.0),
-                    NSSize::new(WIDTH - 20.0, MAX_ROWS as f64 * ROW_H),
+                    NSPoint::new(ROW_INSET, 12.0),
+                    NSSize::new(ROW_W, MAX_ROWS as f64 * ROW_H),
                 ),
             )
         };
@@ -203,7 +203,27 @@ impl SpotController {
             let block = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
                 let ctrl = unsafe { &*(ctrl_ptr as *const SpotController) };
                 let ivars = ctrl.ivars();
-                if ivars.visible.get()
+                let ev = unsafe { event.as_ref() };
+                // MouseMoved events in local monitors carry no
+                // associated window (ev.window() is nil), so identify
+                // the panel via the CGEvent field for the window
+                // under the mouse pointer (91), compared against the
+                // panel's window number. Field 0 (synthetic posted
+                // events) falls back to accepting.
+                let from_panel = match (ivars.panel.get(), ev.CGEvent()) {
+                    (Some(panel), Some(cg)) => {
+                        let wid = unsafe {
+                            CGEventGetIntegerValueField(
+                                &*cg as *const _ as *const std::ffi::c_void,
+                                91,
+                            )
+                        };
+                        wid == 0 || wid == panel.windowNumber() as i64
+                    }
+                    _ => false,
+                };
+                if from_panel
+                    && ivars.visible.get()
                     && matches!(ivars.mode.get(), Mode::Apps | Mode::Clipboard)
                 {
                     let ev = unsafe { event.as_ref() };
@@ -306,6 +326,12 @@ impl SpotController {
             if !ivars.visible.get() {
                 return event.as_ptr();
             }
+            // While a context menu is tracking, keys belong to the
+            // menu (arrows navigate it, Enter activates, Esc closes
+            // it) — never move the table selection behind it.
+            if ivars.menu_tracking.get() {
+                return event.as_ptr();
+            }
             let mode = ivars.mode.get();
             let kc = ev.keyCode();
             let mods = mods_of(ev);
@@ -325,6 +351,15 @@ impl SpotController {
             if shortcuts.emoji.matches(kc, mods) {
                 ctrl.toggle_mode(Mode::Emoji);
                 return ptr::null_mut();
+            }
+            // Quick Look preview (customizable, default Cmd+Y). The
+            // global shortcuts above were checked first, so they win
+            // any conflict. Apps mode + app/file rows only.
+            if mode == Mode::Apps && shortcuts.quicklook.matches(kc, mods) {
+                if ctrl.toggle_preview() {
+                    return ptr::null_mut();
+                }
+                return event.as_ptr();
             }
             // Clipboard quick-pick: Cmd+1..9 activates that entry.
             if mode == Mode::Clipboard && mods == MOD_CMD {
@@ -348,18 +383,19 @@ impl SpotController {
                     return ptr::null_mut();
                 }
             }
-            // Typing/moving away closes a running preview (Space and
-            // Esc handle their own preview logic below).
-            if kc != 49 && kc != 53 && ctrl.preview_is_open() {
-                ctrl.close_preview();
-            }
             match kc {
                 125 | 48 => {
                     ctrl.move_selection(if mode == Mode::Emoji { 10 } else { 1 });
+                    if mode == Mode::Apps {
+                        ctrl.preview_follow_selection();
+                    }
                     ptr::null_mut()
                 }
                 126 => {
                     ctrl.move_selection(if mode == Mode::Emoji { -10 } else { -1 });
+                    if mode == Mode::Apps {
+                        ctrl.preview_follow_selection();
+                    }
                     ptr::null_mut()
                 }
                 123 if mode == Mode::Emoji => {
@@ -383,18 +419,17 @@ impl SpotController {
                     ctrl.launch_selected_row();
                     ptr::null_mut()
                 }
-                49 if mode == Mode::Apps => {
-                    // Space toggles a QuickLook preview of the selected
-                    // file/app; when toggle_preview declines (calc/web
-                    // rows, or the just-closed escape hatch) the event
-                    // falls through and types a literal space.
-                    if ctrl.toggle_preview() {
-                        ptr::null_mut()
-                    } else {
-                        event.as_ptr()
+                _ => {
+                    // Any other key (typing, Backspace, ...) closes
+                    // the preview first — close_preview restores key
+                    // status + first responder so this very keystroke
+                    // lands in the search field instead of being lost.
+                    if ctrl.preview_is_open() {
+                        ctrl.close_preview();
                     }
+                    event.as_ptr()
                 }
-                _ => event.as_ptr(),
+
             }
         });
         let monitor = unsafe {
@@ -425,11 +460,8 @@ impl SpotController {
             let _ = ivars.monitor.set(monitor);
         }
 
-        *ivars.apps.borrow_mut() = scan_apps();
+        self.refresh_apps_if_stale();
         self.apply_filter();
         self.apply_appearance();
-        // Start the filename index build in the background (after UI
-        // construction); publishes per-root partials as they complete.
-        crate::features::search::files::ensure_index_async();
     }
 }

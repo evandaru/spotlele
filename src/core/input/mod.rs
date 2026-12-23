@@ -5,11 +5,11 @@ use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicPtr, Ordering};
 
+use objc2::encode::{Encode, Encoding, RefEncode};
 use objc2::rc::Retained;
 use objc2::DefinedClass;
 use objc2_app_kit::{NSEvent, NSEventModifierFlags};
 use objc2_foundation::{ns_string, NSDictionary, NSNumber, NSRect, NSString};
-use std::process::Command;
 
 use crate::core::config::{MOD_ALL, MOD_ALT, MOD_CMD, MOD_CTRL, MOD_SHIFT};
 use crate::core::panel::Mode;
@@ -33,6 +33,22 @@ pub(crate) fn mods_of(ev: &NSEvent) -> u64 {
     m
 }
 
+/// Opaque CGPath handle with the real {CGPath=} encoding, so
+/// `CAShapeLayer.setPath:` accepts it under debug msg_send checks
+/// (a `*mut c_void` encodes as ^v and panics in debug builds).
+#[repr(C)]
+pub(crate) struct CGPath {
+    _private: [u8; 0],
+}
+
+unsafe impl Encode for CGPath {
+    const ENCODING: Encoding = Encoding::Struct("CGPath", &[]);
+}
+
+unsafe impl RefEncode for CGPath {
+    const ENCODING_REF: Encoding = Encoding::Pointer(&Self::ENCODING);
+}
+
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
     fn CGEventTapCreate(
@@ -44,7 +60,7 @@ extern "C" {
         user_info: *mut c_void,
     ) -> *mut c_void;
     fn CGEventTapEnable(tap: *mut c_void, enable: bool);
-    fn CGEventGetIntegerValueField(event: *const c_void, field: u32) -> i64;
+    pub(crate) fn CGEventGetIntegerValueField(event: *const c_void, field: u32) -> i64;
     fn CGEventGetFlags(event: *const c_void) -> u64;
     fn CGEventCreateKeyboardEvent(
         source: *const c_void,
@@ -59,8 +75,8 @@ extern "C" {
         corner_width: f64,
         corner_height: f64,
         transform: *const c_void,
-    ) -> *mut c_void;
-    pub(crate) fn CGPathRelease(path: *mut c_void);
+    ) -> *mut CGPath;
+    pub(crate) fn CGPathRelease(path: *mut CGPath);
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -196,12 +212,6 @@ pub(crate) fn prompt_ax_permission() -> bool {
     }
 }
 
-pub(crate) fn open_ax_settings() {
-    let _ = prompt_ax_permission();
-    let _ = Command::new("/usr/bin/open")
-        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
-        .spawn();
-}
 
 // ---------------------------------------------------------------------------
 // Panel subclass: a borderless NSPanel must be able to become key window

@@ -12,11 +12,15 @@ impl SpotController {
             .unwrap_or_default();
         let query_empty = query.trim().is_empty();
         let mut new_emoji_rows: Vec<EmojiRow> = Vec::new();
-        let res: Vec<usize> = match ivars.mode.get() {
+         let res: Vec<usize> = match ivars.mode.get() {
             Mode::Apps => {
-                ivars
-                    .calc_result
-                    .set(if query_empty { None } else { eval_calc(&query) });
+                ivars.calc_result.set(
+                    if query_empty || !ivars.search_cats.borrow().calculator {
+                        None
+                    } else {
+                        eval_calc(&query)
+                    },
+                );
                 if query_empty {
                     Vec::new()
                 } else {
@@ -119,6 +123,15 @@ impl SpotController {
             } else {
                 crate::features::search::sync_extras(&query, &cats)
             };
+            // Lazy index: first real file query (2+ chars, a file
+            // category on) kicks the background build; the guard makes
+            // repeat calls essentially free.
+            if !query_empty
+                && query.trim().chars().count() >= 2
+                && cats.any_worker()
+            {
+                crate::features::search::files::ensure_index_async();
+            }
             // Instant file results are filtered synchronously from the
             // in-memory index and shown in this same keystroke — the
             // table reload below never has to wait for a thread.
@@ -148,6 +161,8 @@ impl SpotController {
                 );
             }
         } else {
+            // Mode switch: any in-flight file search is now stale.
+            crate::features::search::invalidate_file_search(self);
             ivars.extras.borrow_mut().clear();
             ivars.sync_extras.borrow_mut().clear();
         }
@@ -191,12 +206,12 @@ impl SpotController {
     pub(crate) fn ordered_extras(&self) -> Vec<crate::features::search::SearchResult> {
         use crate::features::search::SearchResult;
         let ivars = self.ivars();
-        let worker = ivars.extras.borrow();
+        let merged = ivars.extras.borrow();
         let sync = ivars.sync_extras.borrow();
         let mut out = Vec::new();
         // Display order: documents/media/pictures → folders → websites.
         out.extend(
-            worker
+            merged
                 .iter()
                 .filter(
                     |r| matches!(r, SearchResult::File { category, .. } if *category != "folders"),
@@ -204,7 +219,7 @@ impl SpotController {
                 .cloned(),
         );
         out.extend(
-            worker
+            merged
                 .iter()
                 .filter(
                     |r| matches!(r, SearchResult::File { category, .. } if *category == "folders"),

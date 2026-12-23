@@ -21,7 +21,7 @@ impl SpotController {
             }
             Mode::Clipboard => {
                 if n > 0 {
-                    SEARCH_H + n.min(7) as f64 * CLIP_ROW_H + 12.0
+                    SEARCH_H + n.min(7) as f64 * CLIP_ROW_H + 20.0
                 } else {
                     SEARCH_H + 40.0
                 }
@@ -108,8 +108,8 @@ impl SpotController {
         if let Some(scroll) = ivars.scroll.get() {
             scroll.setHidden(n == 0);
             scroll.setFrame(NSRect::new(
-                NSPoint::new(18.0, 12.0),
-                NSSize::new(WIDTH - 36.0, (h - SEARCH_H - 12.0).max(0.0)),
+                NSPoint::new(ROW_INSET, 12.0),
+                NSSize::new(ROW_W, (h - SEARCH_H - 12.0).max(0.0)),
             ));
         }
         if let Some(hint) = ivars.hint.get() {

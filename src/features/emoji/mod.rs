@@ -11,7 +11,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSInteger, NSPoint, NSRect, NSSize, NSString};
 
 use crate::core::controller::SpotController;
-use crate::core::panel::WIDTH;
+use crate::core::panel::ROW_W;
 use crate::features::emoji::data::EMOJI;
 
 #[derive(Clone)]
@@ -123,7 +123,7 @@ pub(crate) fn make_emoji_row(ctrl: &SpotController, row: NSInteger) -> Option<Re
                                 NSView::alloc(mtm),
                                 NSRect::new(
                                     NSPoint::new(0.0, 0.0),
-                                    NSSize::new(WIDTH - 20.0, EMOJI_HEADER_H),
+                                    NSSize::new(ROW_W, EMOJI_HEADER_H),
                                 ),
                             )
                         };
@@ -133,7 +133,7 @@ pub(crate) fn make_emoji_row(ctrl: &SpotController, row: NSInteger) -> Option<Re
                         );
                         label.setFrame(NSRect::new(
                             NSPoint::new(14.0, 7.0),
-                            NSSize::new(WIDTH - 40.0, 16.0),
+                            NSSize::new(ROW_W - 20.0, 16.0),
                         ));
                         let font = unsafe {
                             NSFont::systemFontOfSize_weight(11.5, NSFontWeightSemibold)
@@ -152,7 +152,7 @@ pub(crate) fn make_emoji_row(ctrl: &SpotController, row: NSInteger) -> Option<Re
                                 NSView::alloc(mtm),
                                 NSRect::new(
                                     NSPoint::new(0.0, 0.0),
-                                    NSSize::new(WIDTH - 20.0, EMOJI_ROW_H),
+                                    NSSize::new(ROW_W, EMOJI_ROW_H),
                                 ),
                             )
                         };

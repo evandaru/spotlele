@@ -1,5 +1,6 @@
-//! Spotlele — a tiny Spotlight clone for macOS: app launcher, clipboard
-//! history, and emoji picker with fully customizable shortcuts.
+//! Spotlele — a tiny Spotlight clone for macOS: app launcher, file
+//! search, calculator, clipboard history, and emoji picker with fully
+//! customizable shortcuts.
 //!
 //! Default shortcuts: Cmd+Space (apps), Ctrl+Cmd+V (clipboard),
 //! Cmd+Shift+; (emoji), Ctrl+Cmd+S (screenshot) — all changeable in Settings.
@@ -9,7 +10,7 @@
 //! Layout:
 //! - `core/`      — app shell: controller, panel window, settings, config, input
 //! - `features/`  — one folder per feature (apps, calculator, clipboard,
-//!                  emoji, screenshot)
+//!                  emoji, screenshot, search)
 
 #![allow(unused_unsafe, non_snake_case)]
 
